@@ -3655,9 +3655,9 @@ JSONL（JSON Lines）是一种逐行存放 JSON 对象的格式。在 DSH 的 JS
 
 ###### 1.5.3.2 各场景（事件）的数据示例
 
-下面按场景逐项展示本节所涵盖的事件。每个代码块是一条独立 JSONL 事件，按 DSH v0.2.2-rc.3 的声明结构构造，名称、时间和内容均为虚构值；这些事件不是同一个会话中的完整序列。部分事件需要前置记录、关联对象或特定插件，示例仅展示数据结构。
+下面按场景逐项展示本节所涵盖的事件。第 1～12 类的每个代码块是一条独立 JSONL 会话事件，按 DSH v0.2.2-rc.3 的声明结构构造，名称、时间和内容均为虚构值；这些事件不是同一个会话中的完整序列。部分事件需要前置记录、关联对象或特定插件，示例仅展示数据结构。第 13 类另列运行时 Cordis 事件，其监听参数不是 JSONL 会话记录。
 
-事件是会话中发生的一条记录。它的公共字段包括：`type`（事件类型）、`seq`（会话内从 0 开始的连续序号）、`time`（Unix 毫秒时间戳）和 `data`（具体内容）。这里大多数示例使用 `seq: 100`、`time: 1700000001000`；消息事件中的 `surfaceOp: "append"` 表示追加到模型历史视图。工具结果沿用前面完整 Turn 示例中的关联值。
+会话事件是会话中发生的一条记录。它的公共字段包括：`type`（事件类型）、`seq`（会话内从 0 开始的连续序号）、`time`（Unix 毫秒时间戳）和 `data`（具体内容）。这里大多数示例使用 `seq: 100`、`time: 1700000001000`；消息事件中的 `surfaceOp: "append"` 表示追加到模型历史视图。工具结果沿用前面完整 Turn 示例中的关联值。
 
 1. **输入与消息**
 
@@ -4200,6 +4200,197 @@ JSONL（JSON Lines）是一种逐行存放 JSON 对象的格式。在 DSH 的 JS
 示例只列出便于理解的字段；可选字段和完整结构见下方官方目录。事件与后端实现可能随版本变化，历史事件不一定会在新会话中产生。
 
 完整事件字段及所有声明见 [v0.2.2-rc.3 持久化事件目录](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/docs/persistence-catalog.md)；实验性记录另见 [实验性持久化目录](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/docs/experimental-persistence-catalog.md)。第三方插件还可以扩展记录，不能把本表视为所有外部插件的穷尽清单。
+
+13. **运行时 Cordis 事件：Agent、子代理、工具、文件与工作流**
+
+    以下按 DSH v0.2.2-rc.3 的事件声明，补充前面讨论过的运行时扩展点。插件通过 `ctx.on(事件名, 监听函数)` 接收参数；这些参数可能包含 Agent 实例、取消信号或 `next()` 函数，**不是 JSONL 中的 `type / seq / time / data` 记录**。持久化的 `tool/call`、`tool/result` 以及桥插件产生的 `hook/invoked`、`hook/result` 仍分别见第 4、10 类。
+
+    表中 `emit` 是通知；`serial` 会等待串行监听器；`waterfall` 是可参与决策或包装执行的监听链，调用 `next()` 表示委托后续处理。不同事件的输入、返回值和等待行为以各自契约为准，不能把事件通知都当作可阻断的 Hook。下列代码展示如何读取真实监听参数，不是虚构的完整事件 JSON；实际运行需要安装并装配对应能力，TypeScript 项目还需引入相应事件类型声明。
+
+    `agent-preset/selected` 在前面的 Session 事件和这里的 Cordis 事件中同名；前者是会话记录，后者通过监听函数接收 `sessionId` 和 `agentPreset` 两个参数。
+
+    1. **Agent 生命周期与模型步骤**
+
+       | 事件 | 方式 | 监听参数及用途 |
+       | --- | --- | --- |
+       | `agent/created` | serial | `payload` 包含 `agent`、启动来源 `source` 和可选 `signal`；Agent 创建后通知监听器。 |
+       | `agent/disposed` | emit | `payload.agent` 是被释放的 Agent。 |
+       | `agent/error` | emit | `payload` 包含 `agent`、`turn`、`step`、`error`，用于观察执行错误。 |
+       | `agent/status` | emit | `payload.agent` 和 `payload.status` 表示 Agent 及其状态；状态为 `idle` 或 `running`。 |
+       | `agent/pre-step` | waterfall | `payload` 包含 `agent`、`messages`、`turn`、`step`、`signal`、`modelSelection`；`next()` 返回步骤准入决策，可接纳、调整或拒绝输入。 |
+       | `agent/request-error` | waterfall | `payload` 包含 `agent`、`turn`、`step`、`provider`、`failure`、`retryPolicy`、`signal`；`next()` 返回请求错误处理结果。 |
+       | `agent/turn-stopping` | serial | `payload` 包含 `agent`、`turn`、`signal`；当前轮次准备结束时运行，不等于整个任务完成。 |
+       | `agent/assistant-stream` | emit | `payload.agent` 与 `payload.frame` 携带当前 Agent 和流式帧，用于实时展示。 |
+       | `agent/inbox/claimed` | emit | `payload` 包含 `agent`、已领取的 `message` 和所属 `turn`。 |
+       | `agent/inbox/discarded` | emit | `payload` 包含 `agent` 和已丢弃的 `message`。 |
+       | `agent/inbox/inserted` | emit | `payload` 包含 `agent` 和新加入的 `message`。 |
+       | `agent-loop/config-start-failed` | emit | `payload` 包含 `sessionId` 和启动配置错误 `error`。 |
+       | `agent-preset/selected` | emit | 依次接收 `sessionId`、`agentPreset`；表示会话选择了 Agent 预设。 |
+
+       以下示例分别监听本组事件并读取部分参数；实际值由当前运行决定。`ctx` 是插件的 Cordis Context，不是会话 JSON：
+
+       ```ts
+       import type { Context } from '@deepseek-ai/cordis'
+
+       export function apply(ctx: Context) {
+         ctx.on('agent/created', ({ source }) => {
+           console.log(source) // 例如 'startup'
+           return undefined
+         })
+         ctx.on('agent/disposed', ({ agent }) => { console.log(agent) })
+         ctx.on('agent/error', ({ turn, step, error }) => { console.log(turn, step, error) })
+         ctx.on('agent/status', ({ status }) => {
+           console.log(status) // 示例：'running' 或 'idle'
+         })
+         ctx.on('agent/pre-step', async ({ turn, step, messages }, next) => {
+           console.log(turn, step, messages)
+           return next() // 保留后续准入决策。
+         })
+         ctx.on('agent/request-error', async ({ provider, failure }, next) => {
+           console.log(provider, failure)
+           return next()
+         })
+         ctx.on('agent/turn-stopping', ({ turn }) => { console.log(turn) })
+         ctx.on('agent/assistant-stream', ({ frame }) => { console.log(frame) })
+         ctx.on('agent/inbox/claimed', ({ turn, message }) => { console.log(turn, message) })
+         ctx.on('agent/inbox/discarded', ({ message }) => { console.log(message) })
+         ctx.on('agent/inbox/inserted', ({ message }) => { console.log(message) })
+         ctx.on('agent-loop/config-start-failed', ({ sessionId, error }) => { console.log(sessionId, error) })
+         ctx.on('agent-preset/selected', (sessionId, agentPreset) => { console.log(sessionId, agentPreset) })
+       }
+       ```
+
+    2. **子代理**
+
+       | 事件 | 方式 | 监听参数及用途 |
+       | --- | --- | --- |
+       | `subagent/start` | emit | `info` 是 `SubagentRunInfo`，包含子代理标识及创建方会话等信息。 |
+       | `subagent/end` | emit | `info` 是 `SubagentRunEndInfo`，包含运行标识、创建方会话及结束结果。 |
+       | `subagent/provider-added` | emit | `provider` 是新增的子代理 Provider。 |
+       | `subagent/provider-removed` | emit | `name` 是移除的 Provider 名称。 |
+
+       以下示例读取子代理运行信息与 Provider 信息：
+
+       ```ts
+       import type { Context } from '@deepseek-ai/cordis'
+
+       export function apply(ctx: Context) {
+         ctx.on('subagent/start', (info) => {
+           // id 是启动的子代理标识，parentSessionId 标识直接创建方的会话。
+           console.log(info.id, info.parentSessionId)
+         })
+         ctx.on('subagent/end', (info) => { console.log(info) })
+         ctx.on('subagent/provider-added', (provider) => { console.log(provider.name) })
+         ctx.on('subagent/provider-removed', (name) => { console.log(name) })
+       }
+       ```
+
+       这两个事件是通知，不能据此假定监听器会阻塞子代理启动或结束。
+
+    3. **工具执行**
+
+       | 事件 | 方式 | 监听参数及用途 |
+       | --- | --- | --- |
+       | `tools/pre-execute` | waterfall | `exec` 描述待执行调用，`next()` 返回前置决策；可允许、拒绝、取消或请求审批。 |
+       | `tools/execute` | waterfall | `exec` 描述即将分发的调用，`next()` 返回工具结果；用于包装执行过程。 |
+       | `tools/post-execute` | waterfall | `exec` 和 `result` 描述调用及其结果，`next()` 返回后置决策；可处理结果或附加后续上下文。 |
+       | `tools/result` | emit | `exec` 和 `result` 是最终调用与结果，供监听器观察。 |
+       | `tools/change` | emit | 不传事件参数；工具注册、注销或作用域限制变化时通知。 |
+       | `tools/ptc-dispatch-log` | waterfall | `dispatch` 是 PTC 子调用的日志信息；`next()` 返回持久化日志副本的内容块。 |
+
+       以下示例读取各工具事件的参数，waterfall 继续委托后续处理：
+
+       ```ts
+       import type { Context } from '@deepseek-ai/cordis'
+
+       export function apply(ctx: Context) {
+         ctx.on('tools/pre-execute', async (exec, next) => {
+           // name 和 arguments 描述已经选定的工具调用。
+           console.log(exec.name, exec.arguments)
+           return next() // 委托后续策略；此示例不阻止执行。
+         })
+         ctx.on('tools/execute', async (exec, next) => {
+           console.log(exec.name)
+           return next()
+         })
+         ctx.on('tools/post-execute', async (exec, result, next) => {
+           console.log(exec.name, result)
+           return next()
+         })
+         ctx.on('tools/result', (exec, result) => { console.log(exec.name, result) })
+         ctx.on('tools/change', () => { console.log('工具注册或限制已变化') })
+         ctx.on('tools/ptc-dispatch-log', async (dispatch, next) => {
+           console.log(dispatch)
+           return next()
+         })
+       }
+       ```
+
+       执行前事件发生时模型已经选好工具；执行后事件表示一次调用结束，不代表整个代码任务结束。`tools/post-execute` 也不能撤销工具已经造成的文件修改。
+
+    4. **文件操作**
+
+       | 事件 | 方式 | 监听参数及用途 |
+       | --- | --- | --- |
+       | `fs/write-intent` | waterfall | `target`、`actor`、`next`；参与下一次文件写入的意图决策。 |
+       | `fs/edit-intent` | waterfall | `target`、`actor`、`next`；参与文件编辑的意图决策。 |
+       | `fs/delete-intent` | waterfall | `target`、`actor`、`next`；参与文件删除的意图决策。 |
+       | `fs/observed` | emit | `target`、`observation`、`actor`；记录文件存在（含版本）或缺失的观察，不专指写入完成。 |
+
+       以下示例读取文件意图与观察结果，再将意图决策委托给后续监听器：
+
+       ```ts
+       import type { Context } from '@deepseek-ai/cordis'
+
+       export function apply(ctx: Context) {
+         ctx.on('fs/write-intent', async (target, _actor, next) => {
+           // displayPath 用于展示，targetKey 是不应自行解析的目标标识。
+           console.log(target.displayPath)
+           return next()
+         })
+         ctx.on('fs/edit-intent', async (target, _actor, next) => {
+           console.log(target.displayPath)
+           return next()
+         })
+         ctx.on('fs/delete-intent', async (target, _actor, next) => {
+           console.log(target.displayPath)
+           return next()
+         })
+         ctx.on('fs/observed', (target, observation) => {
+           console.log(target.displayPath, observation)
+         })
+       }
+       ```
+
+       三种意图事件是单槽决策，按注册顺序先返回的决策生效；`fs/observed` 的监听器须同步执行。文件事件由对应文件工具分发，终端脚本等其他途径修改文件不一定经过它们。`apply_patch` 的预检和提交可能分别触发意图事件，一次意图也不等于一次成功修改。
+
+    5. **工作流**
+
+       | 事件 | 方式 | 监听参数及用途 |
+       | --- | --- | --- |
+       | `workflow/start` | emit | `info` 是工作流运行信息。 |
+       | `workflow/end` | emit | `info` 和 `result` 分别是运行信息及结束结果。 |
+       | `workflow/agent-start` | emit | `info` 和 `agent` 分别是运行信息及开始执行的子代理信息。 |
+       | `workflow/agent-end` | emit | `info` 和 `agent` 分别是运行信息及子代理结束信息。 |
+       | `workflow/log` | emit | `info` 和 `message` 分别是运行信息与日志内容。 |
+       | `workflow/phase` | emit | `info` 和 `title` 分别是运行信息与阶段标题。 |
+
+       工作流事件来自装配了对应工作流能力的执行过程；`workflow/phase` 是阶段通知，不会自动等待外部任务，也不代表一般拓扑节点的前置或后置门禁。
+
+       ```ts
+       import type { Context } from '@deepseek-ai/cordis'
+
+       export function apply(ctx: Context) {
+         ctx.on('workflow/start', (info) => { console.log(info) })
+         ctx.on('workflow/end', (info, result) => { console.log(info, result) })
+         ctx.on('workflow/agent-start', (info, agent) => { console.log(info, agent) })
+         ctx.on('workflow/agent-end', (info, agent) => { console.log(info, agent) })
+         ctx.on('workflow/log', (info, message) => { console.log(info, message) })
+         ctx.on('workflow/phase', (info, title) => { console.log(info, title) })
+       }
+       ```
+
+    以上覆盖 v0.2.2-rc.3 的 Agent、子代理、工具、文件系统和工作流子系统中本节列出的运行时事件，不是所有插件或其他子系统事件的完整目录。事件是否触发取决于装载的插件和执行路径；准确参数及约束见 [Agent](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/docs/subsystems/core.md)、[子代理](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/docs/subsystems/subagent.md)、[工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/docs/subsystems/tools.md)、[文件系统](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/docs/subsystems/filesystem.md) 和 [工作流](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/docs/subsystems/workflow.md) 的固定版本官方文档。
 
 ##### 1.5.4 写入、恢复与存储边界
 
