@@ -3931,29 +3931,9 @@ print(result)
 
 ##### 6.2.3 将 Retriever 包装为 Agent 工具
 
-Retriever 根据查询取回相关文档；`create_retriever_tool()` 将已有的 Retriever 包装为 Agent 可调用的工具。它不会创建向量库或自动准备文档。Retriever 的概念及创建过程见后文[检索器：Retriever](#检索器retriever)和[案例：从文档到知识库检索](#案例从文档到知识库检索)。
+Retriever 根据查询取回相关文档；`create_retriever_tool()` 将已有的 Retriever 包装为 Agent 可调用的工具。它不会创建向量库或自动准备文档。Retriever 的概念及创建过程见后文[检索器：Retriever](#检索器retriever)和[案例：从文档到检索问答](#案例从文档到检索问答)。
 
-下面接着运行该案例，使用案例创建的 `retriever`：
-
-```python
-from langchain_core.tools import create_retriever_tool
-
-retriever_tool = create_retriever_tool(
-    retriever,
-    name="cat_knowledge_search",
-    description="从猫知识库中查找与问题相关的资料。",
-)
-# 包装后的工具可直接调用，也可交给 Agent。
-print(retriever_tool.invoke({"query": "猫的感官特点是什么？"}))
-```
-
-- **创建实例参数**
-    - `retriever`：执行检索的 Retriever；本例来自后文案例。
-    - `name`：工具名称，帮助区分工具用途。
-    - `description`：工具用途说明，帮助模型判断何时调用。
-    - `response_format`：响应格式；默认 `"content"` 使用文档文本，`"content_and_artifact"` 还保留原始文档作为 artifact。
-- **实例调用方法**
-    - `retriever_tool.invoke({"query": "猫的感官特点是什么？"})`：执行检索。输入中的 `query` 是必填查询字符串；默认直接调用返回相关文档文本，空结果可能返回空文本。工具消息中的 artifact 使用方式取决于调用上下文。
+具体的工具创建、参数及 Agent 调用示例见后文[方式二：Agent 调用检索工具](#三方式二agent-调用检索工具)。其中创建的 `retriever_tool` 也可用于下文的多工具示例。工具可配置 `response_format`：默认 `"content"` 使用文档文本，`"content_and_artifact"` 还保留原始文档作为 artifact；artifact 的呈现取决于调用上下文。
 
 参考：[create_retriever_tool API](https://reference.langchain.com/python/langchain-core/tools/create_retriever_tool)；本次调整时官方页面不可访问，具体行为请以使用版本的文档为准。
 
@@ -4866,7 +4846,7 @@ RAG 通常分为**知识库准备**和**问答过程**：前者将资料整理�
 
 上面是人工选取特征的直观示例。真实 Embedding 通常由模型学习，单个维度未必能对应某个人能直接解释的特征，也不能假设向量完整保留原文所有信息。文本、图像和音频可以使用各自适用的嵌入模型；不同模型生成的向量不一定处在可直接比较的空间中。
 
-向量不是原始文本，也不负责生成回答。下文“文本向量化：Embedding”介绍具体模型及调用示例。
+向量不是原始文本，也不负责生成回答。下文“向量检索”中的“生成向量：Embedding”介绍具体模型及调用示例。
 
 #### 4. 存储与建立索引
 
@@ -5069,13 +5049,21 @@ for doc in docs:
 
 本地示例按 `langchain-community 0.4.2` 的 `WebBaseLoader` 实现核对。参考：[WebBaseLoader API](https://reference.langchain.com/python/langchain-community/document_loaders/web_base/WebBaseLoader)。
 
-## 文本向量化：Embedding
+## 向量检索
+
+### 概念
+
+向量检索是将查询和待搜索内容表示为向量，再按选定的度量方式查找接近内容的过程。在 RAG 中，它可以根据用户问题找到可能相关的文档，供后续组织上下文和生成回答。向量接近不保证内容一定相关或正确。
+
+### 向量检索的工作过程
+
+#### 生成向量：Embedding
 
 Embedding（嵌入）是把文本编码成数字向量的过程。语义相近的文本通常会得到方向或距离相近的向量，因此后续可以用向量相似度查找相关内容。Embedding 模型只负责生成向量，不保存文本，也不负责搜索。
 
 在 RAG 中，通常先切分文档，再用 `embed_documents()` 为各文本块生成向量；用户提问时用同一个 Embedding 模型的 `embed_query()` 生成查询向量。文档向量和查询向量随后交给 Chroma、FAISS 等向量存储进行检索。索引和查询应使用兼容的 Embedding 模型及向量维度。
 
-### OpenAIEmbeddings
+##### OpenAIEmbeddings
 
 ```python
 from langchain_openai import OpenAIEmbeddings
@@ -5115,13 +5103,121 @@ print(len(query_vector))
 
 向量是文本的数值表示，不是原文，也不能单独生成自然语言答案。实际使用向量存储时，通常把 Embedding 对象交给存储集成，由它在写入文档和搜索问题时分别调用对应的嵌入方法。示例按本地锁定的 `langchain-openai` 版本核对。参考：[OpenAIEmbeddings API](https://reference.langchain.com/python/langchain-openai/embeddings/base/OpenAIEmbeddings)。
 
-## 向量检索
+在 LangChain 的 Chroma 集成中，可以将 Embedding 实例交给 Chroma；写入或查询文本时，集成会调用该实例生成向量。生成向量的是 Embedding 模型，Chroma 集成负责组织调用。有些模型为文档和查询提供不同的编码方式，需确保所用向量兼容。
 
-向量存储负责保存文本及其向量，并按相似度查找相关内容。写入文档时，Embedding 模型先把文本转换为向量；查询时，同一个 Embedding 模型再把问题转换为向量，向量存储据此找出相近的文档。
+#### 存储数据
 
-LangChain 为不同的向量存储提供统一接口。下面分别用 Chroma 和 FAISS 演示写入与相似度搜索；示例使用相同的文档和 Embedding 模型，便于比较。运行前安装 `langchain-chroma`、`langchain-community`、`faiss-cpu` 和 `langchain-openai`，并配置 `OPENAI_API_KEY`。嵌入和查询会请求模型服务，可能产生费用。
+向量存储负责管理文档向量及其对应的内容，便于后续查找。例如，Chroma 可以管理向量及对应的文档、标识和元数据；是否持久化以及可用的数据管理功能取决于配置和使用的接口。
+
+#### 检索数据
+
+查询时，系统将问题转为查询向量，搜索接近的文档向量，再返回相应的内容。以 Chroma 为例，还可以结合元数据等条件筛选；支持的功能取决于 Chroma 版本和接口。
+
+##### 相似度检索
+
+相似度检索使用选定的度量规则比较查询向量和文档向量，取回最接近的候选内容。常见度量包括余弦相似度；它的公式与含义见前文“相似度度量”中的“余弦相似度”。不同度量和接口可能返回相似度或距离，排序方向应以实际配置为准。
+
+下面的案例使用与项目示例相同的 GLM Embedding 和 NumPy，依次为查询及候选文本生成向量，逐一计算相似度，返回得分最高的文本。本例展示精确的逐项比较，不使用向量数据库、索引或生成模型。
+
+运行前需要在项目环境中安装 NumPy、项目依赖并确保可以导入 `core`，还需在 `.env` 中配置 `GLM_API_KEY` 和 `GLM_BASE_URL`，并保证模型服务可访问；向量生成请求可能产生费用。
+
+```python
+from numpy import dot
+from numpy.linalg import norm
+
+from core.embedding import GLMEmbeddings
+
+embeddings_model = GLMEmbeddings()
+
+
+def cosine_similarity(vec1, vec2):
+    # 将点积按两个向量的长度归一化，比较方向。
+    return dot(vec1, vec2) / (norm(vec1) * norm(vec2))
+
+
+def search_documents(query, documents):
+    # 查询和文档使用同一模型的对应方法，得到可比较的向量。
+    query_embedding = embeddings_model.embed_query(query)
+    document_embeddings = embeddings_model.embed_documents(documents)
+    scores = [cosine_similarity(query_embedding, vector) for vector in document_embeddings]
+    best_index = scores.index(max(scores))
+    return documents[best_index], scores[best_index]
+
+
+documents = [
+    "OpenAI的ChatGPT是一个强大的语言模型。",
+    "天空是蓝色的,阳光灿烂。",
+    "人工智能正在改变世界。",
+    "Python是一种流行的编程语言。",
+]
+result, score = search_documents("人工智能", documents)
+print(f"最相似的文档: {result}")
+print(f"相似性得分: {score}")
+```
+
+- **嵌入模型：`GLMEmbeddings`**
+    - **创建实例参数**
+        - `GLMEmbeddings()` 使用项目适配器的默认模型；密钥和服务地址来自环境配置。
+    - **实例调用方法**
+        - `embeddings_model.embed_query(query)` 接收查询字符串，返回查询向量。
+        - `embeddings_model.embed_documents(documents)` 接收文本列表，按输入顺序返回文档向量列表。
+- **点积：`numpy.dot()`**
+    - 输入两个维度相同的一维向量，返回它们的点积；本例用 `dot(vec1, vec2)` 计算相似度的分子。
+- **向量长度：`numpy.linalg.norm()`**
+    - 输入向量，默认返回其欧氏范数；本例将两个长度相乘作为相似度的分母。
+- **文本搜索：`search_documents()`**
+    - 输入查询字符串和非空文档列表，返回最高分对应的文本及得分。该函数逐一比较所有候选向量；并列最高时返回先出现的文本。
+
+本例假设向量维度匹配且均非零；零向量无法计算余弦相似度。实际得分和排序依赖模型与输入，不保证最高分文档一定能够回答问题。示例每次调用都会重新生成所有文档向量；实际应用通常预先生成并保存文档向量。NumPy 参考：[dot](https://numpy.org/doc/stable/reference/generated/numpy.dot.html)、[norm](https://numpy.org/doc/stable/reference/generated/numpy.linalg.norm.html)；本次无法访问官方页面，接口行为以实际使用版本的文档为准。
+
+##### 检索器：Retriever
+
+Retriever（检索器）接收查询并返回相关的 `Document` 列表，供后续处理或生成回答。它提供统一的检索调用接口，既可以基于向量存储，也可以使用其他检索来源或策略。向量存储负责管理和搜索向量；Retriever 将检索方式封装为便于接入链或工具的接口。
+
+下面从 Chroma 创建 Retriever，并直接查询文档。运行前需安装 `langchain-chroma` 和项目依赖，确保可导入项目的 `core` 模块，并配置 `GLM_API_KEY`、`GLM_BASE_URL`；嵌入模型调用需要访问服务，可能产生费用。
+
+```python
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+
+from core.embedding import GLMEmbeddings
+
+# 准备文档和向量存储，供检索器查询。
+documents = [
+    Document(page_content="猫具有灵敏的听觉和嗅觉。", metadata={"source": "猫资料"}),
+    Document(page_content="狗的嗅觉十分灵敏。", metadata={"source": "狗资料"}),
+]
+vector_store = Chroma.from_documents(documents, GLMEmbeddings())
+
+# 限制最多返回两个文档，再用问题调用检索器。
+retriever = vector_store.as_retriever(search_kwargs={"k": 2})
+results = retriever.invoke("猫有哪些感官特点？")
+for document in results:
+    print(document.page_content, document.metadata)
+```
+
+- **`GLMEmbeddings`**
+    - **创建实例参数**
+        - `GLMEmbeddings()`：使用项目适配器的默认嵌入模型；密钥和服务地址从环境配置读取。
+- **`Chroma.from_documents()`**
+    - **创建实例参数**
+        - `documents`：待写入的 `Document` 列表；第二个参数是用于文档和查询向量化的 Embedding 实例。该方法返回 Chroma 向量存储。
+- **`VectorStore.as_retriever()`**
+    - **实例调用方法**
+        - `vector_store.as_retriever(search_kwargs={"k": 2})`：从向量存储创建并返回 Retriever。`search_kwargs` 是传给搜索方法的配置；本例的 `k` 限制最多返回两个文档。
+- **`Retriever.invoke()`**
+    - **实例调用方法**
+        - `retriever.invoke(query)`：执行检索。
+            - 输入参数：`query` 是查询字符串，本例询问猫的感官特点。
+            - 返回值：`Document` 列表；每项的 `page_content` 是正文，`metadata` 可包含来源。没有匹配结果时可能返回空列表。
+
+检索结果依赖资料、模型和配置，不保证一定相关。后文[案例：从文档到检索问答](#案例从文档到检索问答)展示如何利用结果生成回答；将 Retriever 包装为 Agent 工具的方法见前文[6.2.3](#623-将-retriever-包装为-agent-工具)。
+
+以上行为根据项目锁定的 `langchain-core 1.6.1` 及本地安装的实现核对。参考：[VectorStore.as_retriever API](https://reference.langchain.com/python/langchain-core/vectorstores/base/VectorStore/as_retriever)、[BaseRetriever API](https://reference.langchain.com/python/langchain-core/retrievers/BaseRetriever)。本次官方页面不可访问，接口以所用版本文档为准。
 
 ### Chroma
+
+LangChain 为不同的向量存储提供统一接口。下面分别用 Chroma 和 FAISS 演示写入与相似度搜索；示例使用相同的文档和 Embedding 模型，便于比较。运行前安装 `langchain-chroma`、`langchain-community`、`faiss-cpu` 和 `langchain-openai`，并配置 `OPENAI_API_KEY`。嵌入和查询会请求模型服务，可能产生费用。
 
 ```python
 from langchain_chroma import Chroma
@@ -5196,30 +5292,35 @@ FAISS 是用于向量相似度搜索的库；`langchain_community.vectorstores.F
 
 两者都可通过 LangChain 的向量存储接口执行相似度搜索，并可转换为 Retriever。它们不是同一个产品，也不代表数据格式或持久化方式可以直接互换。示例按本地锁定的 `langchain-chroma 1.1.0`、`langchain-community 0.4.2` 和 `langchain-core 1.6.1` 核对。参考：[Chroma 集成 API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma)、[FAISS 集成 API](https://reference.langchain.com/python/langchain-community/vectorstores/faiss/FAISS)。
 
-## 检索器：Retriever
+## 案例：从文档到检索问答
 
-Retriever（检索器）接收查询，并返回相关的 `Document` 文档列表，供后续处理或生成回答。`Document` 包含文本内容 `page_content`，也可携带来源等 `metadata`。Retriever 统一了检索调用方式；它可以基于向量存储，也可以使用其他检索来源或策略，不限于向量检索。
-
-向量存储负责管理和搜索向量；Retriever 则把具体检索方式封装为统一接口，方便接入链或工具。以 Chroma 为例，`vector_store.as_retriever(search_kwargs={"k": 2})` 创建检索器，`retriever.invoke("查询内容")` 返回最多两个相关文档。实际结果依赖资料、Embedding 模型和检索配置，不保证一定相关。
-
-下面的案例展示从准备文档到调用 Retriever 的完整过程。将 Retriever 包装为 Agent 工具的方法见前文[6.2.3 将 Retriever 包装为 Agent 工具](#623-将-retriever-包装为-agent-工具)。
-
-## 案例：从文档到知识库检索
-
-本案例使用两段固定文本，演示如何建立临时向量存储并检索文档。它返回相关文档，不包含将文档交给生成模型回答的步骤。
+本案例使用两段固定文本，先建立临时知识库并创建 Retriever，再分别学习固定问答链和 Agent 工具两种接入方式。两种方式复用同一份知识库，区别在于如何决定调用检索。
 
 ```mermaid
 flowchart TD
-    A[准备 Document 文档] --> B[切分为文本块]
-    B --> C[Embedding 生成文档向量]
-    C --> D[Chroma 保存文档和向量]
-    D --> E[创建 Retriever]
-    Q[输入查询问题] --> E
-    E --> F[向量存储将查询转为向量并搜索]
-    F --> G[返回相关 Document 列表]
+    A[准备并切分文档] --> B[生成向量并存入 Chroma]
+    B --> C[创建 Retriever]
+    C --> D[方式一：固定检索问答链]
+    C --> E[方式二：包装为 Agent 工具]
+    Q[用户问题] --> D
+    Q --> F[Agent 判断是否调用工具]
+    F -. 按需调用 .-> E
+    D --> G[检索文档并生成回答]
+    E --> H[Agent 根据可用信息回答]
+    F --> H
 ```
 
-查询时，Chroma 使用同一个 Embedding 实例生成查询向量；图中省略了索引和内部搜索细节。运行前需在项目环境中安装 `langchain-chroma`、`langchain-text-splitters` 和项目所需依赖，配置 `GLM_API_KEY`、`GLM_BASE_URL`，并确保能访问模型服务。Embedding 调用可能产生费用。
+查询时，Chroma 使用同一个 Embedding 实例生成查询向量；图中省略了索引和内部搜索细节。Agent 是否调用检索工具取决于模型，不能保证每次都执行检索。
+
+### 运行准备
+
+运行前需在项目环境中安装 `langchain`、`langchain-chroma`、`langchain-text-splitters`、`langchain-classic`、`langchain-openai` 和项目所需依赖；配置 `GLM_API_KEY`、`GLM_BASE_URL` 以及用于聊天模型的 `OPENAI_API_KEY`，并确保能访问对应服务。示例中的 `core` 是项目模块，需在可导入项目包的环境中运行。Embedding 和模型调用可能产生费用。
+
+先运行下面的共同准备代码，再在同一 Python 会话中选择运行方式一或方式二；两个后续代码块都依赖这里创建的 `retriever`。
+
+### 一、共同准备：建立知识库
+
+先阅读完整准备代码，再按下方步骤理解每个组件。
 
 ```python
 from langchain_chroma import Chroma
@@ -5254,28 +5355,155 @@ for document in results:
     print(document.page_content)  # 读取检索结果的正文
 ```
 
+#### 1. 准备文档
+
+先将资料封装成 `Document`。本例直接使用两段文本，得到的 `docs` 列表会传给下一步；实际资料也可以由文件或网页加载器提供。
+
 - **文档：`Document`**
     - **创建实例参数**
         - `page_content`：文档正文；可选的 `metadata` 用于保存来源等附加信息。本例直接提供文本，不涉及文件加载。
+#### 2. 切分文档
+
+切分器接收上一步的 `docs`，返回供向量存储使用的 `chunks`。本例中的文本很短，主要用于展示流程。
+
 - **文本切分：`RecursiveCharacterTextSplitter`**
     - **创建实例参数**
         - `chunk_size=500`：文本块的目标长度；`chunk_overlap=50`：相邻块期望保留的重叠长度。本例文本较短，可能不会再被拆分。
     - **实例调用方法**
         - `text_splitter.split_documents(docs)` 接收 `Document` 列表，返回切分后的文档块列表。
+#### 3. 向量化并存储文档
+
+将 `chunks` 和 Embedding 实例交给 Chroma：它为文档生成向量并保存，得到后续检索使用的 `vector_store`。
+
 - **嵌入模型：`GLMEmbeddings`**
     - **创建实例参数**
         - `model="embedding-2"`：选择项目适配器使用的嵌入模型；服务地址和密钥从项目环境配置中读取。
 - **向量存储：`Chroma.from_documents()`**
     - **创建实例参数**
         - `documents=chunks`：待写入的文档块；`embedding=embeddings`：用于文档和查询向量化的实例。该方法返回 Chroma 向量存储。
+#### 4. 创建检索器并查看文档
+
+从 `vector_store` 创建 `retriever` 后，可以先直接查询，观察找到的文档；此时还没有调用聊天模型。确认检索结果后，再将同一个检索器用于后续问答。
+
 - **检索器：`VectorStore.as_retriever()`**
     - **实例调用方法**
         - `vector_store.as_retriever(search_kwargs={"k": 2})` 返回 Retriever；这里 `k` 指最多返回两个文档。
         - `retriever.invoke(query)` 接收查询字符串，返回 `Document` 列表；通过每项的 `page_content` 读取正文，也可通过 `metadata` 查看元数据。
+### 二、方式一：固定检索问答链
 
-结果数量和顺序取决于数据、模型与检索配置；没有可用结果时列表可能为空。示例默认使用临时存储，若需要重启后保留资料，应配置持久化；资料更新后也需更新对应记录。检索结果仅是候选内容，不能保证正确或足以回答问题。
+继续使用共同准备中的 `retriever`。下面的代码每次调用问答链时都会先检索，再根据检索结果生成回答。
 
-参考：[文本切分 API](https://reference.langchain.com/python/langchain-text-splitters)、[Chroma.from_documents API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma/from_documents)、[VectorStore.as_retriever API](https://reference.langchain.com/python/langchain-core/vectorstores/base/VectorStore/as_retriever) 和 [BaseRetriever API](https://reference.langchain.com/python/langchain-core/retrievers/BaseRetriever)。本次调整时官方页面不可访问，API 行为以实际使用版本的文档为准。
+```python
+from langchain_classic.chains import create_retrieval_chain
+from langchain_classic.chains.combine_documents import create_stuff_documents_chain
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI
+
+# 提示词分别接收检索文档和用户问题。
+prompt = ChatPromptTemplate.from_template(
+    "仅根据上下文回答问题；如果上下文不足，请说明不知道。\n"
+    "<context>\n{context}\n</context>\n问题：{input}"
+)
+model = ChatOpenAI(model="gpt-4o-mini")
+# 文档处理链组织上下文；检索问答链将检索和生成连接起来。
+document_chain = create_stuff_documents_chain(model, prompt)
+retrieval_chain = create_retrieval_chain(retriever, document_chain)
+response = retrieval_chain.invoke({"input": "猫的感官特点是什么？"})
+print(response["answer"])
+```
+
+这里的 `response["context"]` 是本次检索到的 `Document` 列表，`response["answer"]` 是模型生成的回答。共同准备中已经直接检索过一次，本次调用会再次检索并生成查询向量。
+
+#### 1. 准备提示词和聊天模型
+
+检索到的文档需要作为上下文交给模型。提示词分别预留文档内容和用户问题的位置，聊天模型负责根据它们生成回答。
+
+- **提示词：`ChatPromptTemplate`**
+    - **创建实例参数**
+        - `ChatPromptTemplate.from_template(template)` 接收提示词模板；本例中的 `{context}` 和 `{input}` 分别对应检索文档和问题。
+- **聊天模型：`ChatOpenAI`**
+    - **创建实例参数**
+        - `model="gpt-4o-mini"`：选择聊天模型；需要配置可用的 OpenAI 密钥及相应模型权限。
+#### 2. 创建文档处理链
+
+有了提示词和模型，就可以创建文档处理链。它负责将文档内容整理进提示词并生成回答，但不会自己查找文档。
+
+- **文档处理链：`create_stuff_documents_chain()`**
+    - **创建实例参数**
+        - `model`：生成回答的聊天模型；`prompt`：包含 `{context}` 的提示词模板。默认使用文档正文，将多个文档整理为文本后填入 `context`，再调用模型；默认输出为字符串。
+    - **实例调用方法**
+        - `document_chain.invoke({"context": docs, "input": question})`：可直接传入 `Document` 列表和问题；本例由下一个链负责传递，不必手动调用。
+#### 3. 连接检索与生成
+
+最后，把共同准备中的检索器与上一步的文档处理链连接起来：收到问题后先检索，再将检索结果交给文档处理链生成回答。
+
+- **检索问答链：`create_retrieval_chain()`**
+    - **创建实例参数**
+        - `retriever`：接收查询并返回文档的检索器；`document_chain`：接收文档和问题并生成回答的链。
+    - **实例调用方法**
+        - `retrieval_chain.invoke({"input": question})`：本例使用的 Retriever 从 `input` 取得查询，链检索文档后调用文档处理链。返回字典中的 `context` 是文档列表，`answer` 是模型生成的回答。
+
+### 三、方式二：Agent 调用检索工具
+
+继续使用共同准备中的 `retriever`；本代码块不依赖方式一。它将检索器包装为工具，让支持工具调用的模型决定是否调用。为了与方式一比较，这里只提供知识库检索工具，使用同样的聊天模型和问题。
+
+```python
+from langchain.agents import create_agent
+from langchain_core.tools import create_retriever_tool
+from langchain_openai import ChatOpenAI
+
+# 将已有检索器包装为工具，并描述适合查询的资料。
+retriever_tool = create_retriever_tool(
+    retriever,
+    name="cat_knowledge_search",
+    description="从猫知识库中查找猫的特征和感官资料。",
+)
+model = ChatOpenAI(model="gpt-4o-mini")
+# Agent 根据问题和工具描述决定是否调用检索工具。
+agent = create_agent(
+    model=model,
+    tools=[retriever_tool],
+    system_prompt="回答猫的相关问题时参考知识库；资料不足时说明不知道。",
+)
+result = agent.invoke({
+    "messages": [{"role": "user", "content": "猫的感官特点是什么？"}]
+})
+print(result["messages"][-1].content)
+```
+
+#### 1. 将 Retriever 包装为工具
+
+- **`create_retriever_tool()`**
+    - **创建实例参数**
+        - `retriever`：共同准备中创建的检索器；`name`：工具名称；`description`：工具用途，供模型决定是否调用。
+    - **实例调用方法**
+        - `retriever_tool.invoke({"query": question})`：也可以直接传入查询字符串组成的字典，返回相关文档文本；本例将工具交给 Agent 调用。
+
+#### 2. 创建 Agent 并提供工具
+
+- **`create_agent()`**
+    - **创建实例参数**
+        - `model`：支持工具调用的聊天模型；`tools`：可用工具列表；`system_prompt`：引导模型使用资料回答的指令。
+    - **实例调用方法**
+        - `agent.invoke({"messages": [...]})`：接收对话消息，返回包含执行消息的状态字典。示例读取最后一条消息的 `content` 作为回答；中间消息可能包含工具调用和工具结果。
+
+#### 3. 提问并查看回答
+
+问题进入 Agent 后，模型可选择调用 `cat_knowledge_search`；如发生调用，工具执行检索并将结果交回 Agent，再由模型组织回答。模型也可能不调用工具，提示词和工具描述不能保证检索一定发生。
+
+### 四、两种方式的区别与选择
+
+| 对比项 | 固定检索问答链 | Agent 调用检索工具 |
+| --- | --- | --- |
+| 检索时机 | 每次调用问答链都会检索 | 模型根据问题和工具描述决定是否调用 |
+| 流程 | 程序固定连接检索和生成 | Agent 可根据需要调用工具，再组织回答 |
+| 适用场景 | 每个问题都需要查询指定知识库 | 需要根据问题选择是否检索或选择不同工具 |
+
+### 运行结果与注意事项
+
+结果数量和顺序取决于数据、模型与检索配置；没有可用结果时列表可能为空。示例默认使用临时存储，若需要重启后保留资料，应配置持久化；资料更新后也需更新对应记录。检索结果仅是候选内容，模型仍可能产生错误；提示模型在资料不足时回答不知道，也不能保证它一定遵循。
+
+本案例中的两个链函数按项目锁定的 `langchain-classic 1.0.8` 及本地安装的实现核对；旧示例中的 `langchain.chains` 路径不适用于本项目当前安装版本。参考：[文本切分 API](https://reference.langchain.com/python/langchain-text-splitters)、[Chroma.from_documents API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma/from_documents)、[VectorStore.as_retriever API](https://reference.langchain.com/python/langchain-core/vectorstores/base/VectorStore/as_retriever)、[create_stuff_documents_chain API](https://reference.langchain.com/python/langchain-classic/chains/combine_documents/stuff/create_stuff_documents_chain) 和 [create_retrieval_chain API](https://reference.langchain.com/python/langchain-classic/chains/retrieval/create_retrieval_chain)、[create_retriever_tool API](https://reference.langchain.com/python/langchain-core/tools/create_retriever_tool) 和 [create_agent API](https://reference.langchain.com/python/langchain/agents/factory/create_agent)。本次调整时官方页面不可访问，API 行为以实际使用版本的文档为准。
 
 # 微调
 
