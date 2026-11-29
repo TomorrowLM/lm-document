@@ -76,6 +76,12 @@ SHOW CREATE TABLE students;
 
 `DESCRIBE` 适合查看列信息；`SHOW CREATE TABLE` 可以查看完整建表定义。外键设置 `ON DELETE SET NULL` 时，子表外键列必须允许 `NULL`。
 
+下图是原资料中的建表和查看表的终端示例，表名和字段与本文示例不同。图中使用旧写法 `utf8`，新应用通常使用上例中的 `utf8mb4`。
+
+![原资料：创建数据表并查看表列表](img/mysql/sNNtrF.png)
+
+删除不再需要的表可使用 `DROP TABLE table_name;`。该操作会删除表结构和表中数据，并可能受外键约束影响；执行前应确认目标并检查备份。
+
 ### 2.2 常用类型
 
 | 类别 | 类型与用途 | 需要注意 |
@@ -87,6 +93,10 @@ SHOW CREATE TABLE students;
 | 二进制 | `BINARY`、`VARBINARY`、`BLOB` | 用于字节数据，比较规则与文本不同 |
 | 日期和时间 | `DATE`、`TIME`、`DATETIME`、`TIMESTAMP`、`YEAR` | `TIMESTAMP` 涉及会话时区转换，取值范围与 `DATETIME` 不同 |
 | 预设值 | `ENUM` 选择一个枚举值，`SET` 可表示多个预设值 | 修改候选值涉及表结构变更；应评估维护成本 |
+
+以下原资料图示可帮助记忆常用列类型；`BLOB` 用于二进制数据，详细区别以上表为准。
+
+![原资料：常用列类型分类](img/mysql/sNtUht.png)
 
 旧教材中的整数显示宽度、`ZEROFILL`、`FLOAT(M,D)` 和两位 `YEAR` 写法存在版本差异或已弃用，不建议作为新设计的基础。
 
@@ -120,6 +130,9 @@ ALTER TABLE students CHANGE COLUMN email contact_email VARCHAR(255) NOT NULL;
 ALTER TABLE students ADD CONSTRAINT uq_student_email UNIQUE (contact_email);
 ALTER TABLE students DROP INDEX uq_student_email;
 ALTER TABLE students DROP COLUMN contact_email;
+-- 将表重命名；需要继续使用原名时可再改回。
+ALTER TABLE students RENAME TO students_archive;
+ALTER TABLE students_archive RENAME TO students;
 ```
 
 `MODIFY` 修改列定义，`CHANGE` 可同时改名；重写定义时要保留仍需使用的类型和属性。上述增加 `NOT NULL` 列的示例要求已有数据能满足约束，否则需要先填充或清理。更改表结构可能锁表、耗时或导致数据丢失，应先在测试环境评估。
@@ -140,6 +153,10 @@ DELETE FROM students WHERE name = '王五';
 ```
 
 建议显式写出列名。执行 `UPDATE`、`DELETE` 前应先用同一 `WHERE` 条件查询目标；省略条件会影响全部行。
+
+原资料中的插入截图展示了显式指定列和省略列名两种写法，以及客户端返回的受影响行数。省略列名时，值必须按表的列顺序提供；推荐像本文示例一样显式指定列。截图仅用于说明写法，不应假设其中两条记录能在所有表约束下连续插入。
+
+![原资料：插入数据及受影响行数](img/mysql/sNUgS0.png)
 
 `INSERT ... SELECT` 可以把查询结果插入已有表，要求目标列与查询结果的数量、类型相容。发生主键或唯一键冲突时，`INSERT ... ON DUPLICATE KEY UPDATE` 可以改为更新；`REPLACE` 的语义涉及删除冲突行再插入，可能触发外键或触发器行为，不等同于普通更新，应谨慎使用。
 
@@ -190,7 +207,13 @@ GROUP BY class_id, age WITH ROLLUP;
 
 ### 4.1 关系和外键
 
-一对多关系可通过在“多”的一侧保存另一侧的键来表示；多对多通常使用中间表保存双方的键。外键能阻止无效引用，并通过 `ON UPDATE`、`ON DELETE` 指定父键变化时的行为，例如 `CASCADE`、`SET NULL` 或 `RESTRICT`。类型、索引和引擎等要求应按具体版本检查。
+常见的表关系有三种：
+
+- **一对一**：一条记录最多关联另一张表的一条记录。例如人员与其身份证信息；可在身份证表中保存人员 ID，并对该外键添加 `UNIQUE` 约束，避免多条身份证信息指向同一个人。是否允许没有对应记录，还需通过字段约束和业务规则确定。
+- **一对多**：一条记录可以关联另一张表的多条记录，例如一个班级有多名学生；通常在“多”的一侧保存另一侧的键。
+- **多对多**：双方的一条记录都可能关联对方的多条记录，例如学生选修多门课程，一门课程也有多名学生；通常使用中间表保存双方的键。
+
+外键能阻止无效引用，并通过 `ON UPDATE`、`ON DELETE` 指定父键变化时的行为，例如 `CASCADE`、`SET NULL` 或 `RESTRICT`。类型、索引和引擎等要求应按具体版本检查。
 
 下面的图表示一个班级可以对应多名学生；`class_id` 为空时学生暂未关联班级。
 
