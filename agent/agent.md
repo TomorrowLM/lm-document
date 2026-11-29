@@ -3929,88 +3929,33 @@ print(result)
 
 如果 `results` 为空，表示没有找到可用网页。旧版 `TavilySearchResults` 已弃用。参考：[Tavily Search 集成指南](https://docs.langchain.com/oss/python/integrations/tools/tavily_search) 和 [TavilySearch API](https://reference.langchain.com/python/langchain-tavily/tavily_search/TavilySearch)。
 
-##### 6.2.3 知识库检索工具：Retriever
+##### 6.2.3 将 Retriever 包装为 Agent 工具
 
-Retriever（检索器）会从应用自己的文档中找出与问题相关的内容。先理解这几个词：
+Retriever 根据查询取回相关文档；`create_retriever_tool()` 将已有的 Retriever 包装为 Agent 可调用的工具。它不会创建向量库或自动准备文档。Retriever 的概念及创建过程见后文[检索器：Retriever](#检索器retriever)和[案例：从文档到知识库检索](#案例从文档到知识库检索)。
 
-- **Document（文档）**：一段文本及其附带信息。
-- **切分**：把长文档拆成较短的文本块，便于检索。
-- **Embedding（嵌入）**：把文本转换成数字，供计算机比较文本含义。
-- **向量库**：保存文本及其数字表示，并按相似度查找内容的数据库。
-- **Retriever**：根据问题从向量库中取回相关文档的检索器。
-
-建立知识库的过程可以按以下顺序理解：
-
-1. 准备文档并切分成文本块。
-2. 用 Embedding 把文本块转换为向量，存入向量库。
-3. 从向量库创建 Retriever。
-4. 用 `create_retriever_tool()` 把 Retriever 包装成 Agent 可调用的工具。
-
-**为什么还要 Retriever？** Chroma 本身可以执行相似度搜索；Retriever 则提供统一的检索接口，使不同数据源都能按相似的方式接入链或工具。本例先从 Chroma 创建 Retriever，再用 `create_retriever_tool()` 将它包装成 Agent 工具。该函数负责适配工具调用，不负责创建向量库或向量化文档。
-
-下面用两段固定文本演示完整流程，不需要现场抓取网页。实际资料可以来自 Wikipedia 页面、产品手册或内部文档。示例使用项目中的 GLM Embedding 适配器；运行前需配置 `GLM_API_KEY` 和 `GLM_BASE_URL`。
+下面接着运行该案例，使用案例创建的 `retriever`：
 
 ```python
-from langchain_chroma import Chroma
-from langchain_core.documents import Document
 from langchain_core.tools import create_retriever_tool
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-from core import GLMEmbeddings
-
-docs = [
-    Document(page_content="猫具有灵敏的听觉和嗅觉。"),
-    Document(page_content="猫是肉食性动物，常通过气味辨认环境。"),
-]
-text_splitter = RecursiveCharacterTextSplitter(
-    chunk_size=500,
-    chunk_overlap=50,
-)
-chunks = text_splitter.split_documents(docs)
-
-# 用同一个 Embedding 模型保存文档并在查询时比较文本含义。
-vector_store = Chroma.from_documents(
-    documents=chunks,
-    embedding=GLMEmbeddings(model="embedding-2"),
-)
-retriever = vector_store.as_retriever(search_kwargs={"k": 2})
 
 retriever_tool = create_retriever_tool(
     retriever,
-    name="wiki_search",
+    name="cat_knowledge_search",
     description="从猫知识库中查找与问题相关的资料。",
 )
-# 将检索结果作为工具输出，供 Agent 使用。
+# 包装后的工具可直接调用，也可交给 Agent。
 print(retriever_tool.invoke({"query": "猫的感官特点是什么？"}))
 ```
 
-- **文本切分：`RecursiveCharacterTextSplitter`**
-    - **创建实例参数**
-        - `chunk_size=500`：文本块的目标长度。
-        - `chunk_overlap=50`：相邻文本块重叠的长度，有助于保留跨块的上下文。
-    - **实例调用方法**
-        - `text_splitter.split_documents(docs)`：将文档切分为较短的文档块，返回文档列表 `chunks`。
-- **创建向量库：`Chroma.from_documents()`**
-    - **创建实例参数**
-        - `documents=chunks`：要写入向量库的文档块。
-        - `embedding=GLMEmbeddings(model="embedding-2")`：指定用于文档和查询向量化的 Embedding 实例；`model` 选择嵌入模型。
-- **创建检索器：`VectorStore.as_retriever()`**
-    - **实例调用方法**
-        - `vector_store.as_retriever(search_kwargs={"k": 2})`：从向量库创建 Retriever；`k=2` 表示每次检索最多返回 2 个相关文档块。
-- **包装为 Agent 工具：`create_retriever_tool()`**
-    - **创建实例参数**
-        - `retriever`：执行实际文档检索的 Retriever。
-        - `name="wiki_search"`：工具名称，应简洁且能区分用途。
-        - `description`：工具用途说明，会提供给模型，帮助它判断何时调用。
-        - `response_format`：可选响应格式；默认 `"content"` 返回文档文本，`"content_and_artifact"` 还会将原始文档作为 artifact 保留。
-    - **实例调用方法**
-        - `retriever_tool.invoke({"query": "猫的感官特点是什么？"})`：通过工具检索相关文档。
-            - 输入参数
-                - `query`：必填字符串，表示检索问题。
-            - 返回值
-                - 默认返回相关文档文本；使用 `response_format="content_and_artifact"` 时，工具输出还包含原始文档对象。
+- **创建实例参数**
+    - `retriever`：执行检索的 Retriever；本例来自后文案例。
+    - `name`：工具名称，帮助区分工具用途。
+    - `description`：工具用途说明，帮助模型判断何时调用。
+    - `response_format`：响应格式；默认 `"content"` 使用文档文本，`"content_and_artifact"` 还保留原始文档作为 artifact。
+- **实例调用方法**
+    - `retriever_tool.invoke({"query": "猫的感官特点是什么？"})`：执行检索。输入中的 `query` 是必填查询字符串；默认直接调用返回相关文档文本，空结果可能返回空文本。工具消息中的 artifact 使用方式取决于调用上下文。
 
-文档更新后需重新写入向量库，Retriever 才能检索到新内容。参考：[文本切分 API](https://reference.langchain.com/python/langchain-text-splitters)、[Chroma.from_documents API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma/from_documents)、[VectorStore.as_retriever API](https://reference.langchain.com/python/langchain-core/vectorstores/base/VectorStore/as_retriever) 和 [create_retriever_tool API](https://reference.langchain.com/python/langchain-core/tools/create_retriever_tool)。
+参考：[create_retriever_tool API](https://reference.langchain.com/python/langchain-core/tools/create_retriever_tool)；本次调整时官方页面不可访问，具体行为请以使用版本的文档为准。
 
 ##### 6.2.4 三种工具的区别与联系
 
@@ -4987,7 +4932,21 @@ RAG 通常分为**知识库准备**和**问答过程**：前者将资料整理�
 
 <img src="img/AI/image-20260319173752533.png" alt="两个向量的夹角" style="zoom:33%;" />
 
-计算方式是 `cos(A, B) = (A · B) / (||A|| × ||B||)`，其中 `A · B` 是点积，`||A||` 和 `||B||` 分别是向量长度。例如 `[1, 0]` 与 `[2, 0]` 方向相同，余弦相似度为 1；方向垂直时为 0，方向相反时为 -1。这些数值描述向量方向，不能直接等同于真实语义关系。
+余弦相似度的计算公式是：
+
+$$
+\cos(A, B) = \frac{A \cdot B}{\lVert A \rVert \times \lVert B \rVert}
+$$
+
+其中，$A \cdot B$ 是点积，$\lVert A \rVert$ 和 $\lVert B \rVert$ 分别是向量长度。点积与向量夹角 $\theta$ 的关系是：
+
+$$
+A \cdot B = \lVert A \rVert \times \lVert B \rVert \times \cos\theta
+$$
+
+因此，点积除以两个向量的长度乘积后，就消除了长度对结果的影响，得到夹角的余弦值。
+
+例如 `[1, 0]` 与 `[2, 0]` 方向相同，余弦相似度为 1；方向垂直时为 0，方向相反时为 -1。这些数值描述向量方向，不能直接等同于真实语义关系。
 
 在语义搜索中，如果所用 Embedding 模型适合余弦相似度，可以用它比较问题和文档向量的方向，找到可能相关的文本。
 
@@ -5225,6 +5184,83 @@ FAISS 是用于向量相似度搜索的库；`langchain_community.vectorstores.F
 | 创建依赖 | `langchain-chroma` | `langchain-community` 和 `faiss-cpu` |
 
 两者都可通过 LangChain 的向量存储接口执行相似度搜索，并可转换为 Retriever。它们不是同一个产品，也不代表数据格式或持久化方式可以直接互换。示例按本地锁定的 `langchain-chroma 1.1.0`、`langchain-community 0.4.2` 和 `langchain-core 1.6.1` 核对。参考：[Chroma 集成 API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma)、[FAISS 集成 API](https://reference.langchain.com/python/langchain-community/vectorstores/faiss/FAISS)。
+
+## 检索器：Retriever
+
+Retriever（检索器）接收查询，并返回相关的 `Document` 文档列表，供后续处理或生成回答。`Document` 包含文本内容 `page_content`，也可携带来源等 `metadata`。Retriever 统一了检索调用方式；它可以基于向量存储，也可以使用其他检索来源或策略，不限于向量检索。
+
+向量存储负责管理和搜索向量；Retriever 则把具体检索方式封装为统一接口，方便接入链或工具。以 Chroma 为例，`vector_store.as_retriever(search_kwargs={"k": 2})` 创建检索器，`retriever.invoke("查询内容")` 返回最多两个相关文档。实际结果依赖资料、Embedding 模型和检索配置，不保证一定相关。
+
+下面的案例展示从准备文档到调用 Retriever 的完整过程。将 Retriever 包装为 Agent 工具的方法见前文[6.2.3 将 Retriever 包装为 Agent 工具](#623-将-retriever-包装为-agent-工具)。
+
+## 案例：从文档到知识库检索
+
+本案例使用两段固定文本，演示如何建立临时向量存储并检索文档。它返回相关文档，不包含将文档交给生成模型回答的步骤。
+
+```mermaid
+flowchart TD
+    A[准备 Document 文档] --> B[切分为文本块]
+    B --> C[Embedding 生成文档向量]
+    C --> D[Chroma 保存文档和向量]
+    D --> E[创建 Retriever]
+    Q[输入查询问题] --> E
+    E --> F[向量存储将查询转为向量并搜索]
+    F --> G[返回相关 Document 列表]
+```
+
+查询时，Chroma 使用同一个 Embedding 实例生成查询向量；图中省略了索引和内部搜索细节。运行前需在项目环境中安装 `langchain-chroma`、`langchain-text-splitters` 和项目所需依赖，配置 `GLM_API_KEY`、`GLM_BASE_URL`，并确保能访问模型服务。Embedding 调用可能产生费用。
+
+```python
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from core import GLMEmbeddings
+
+# 将原始文本封装为 Document，供后续切分和检索。
+docs = [
+    Document(page_content="猫具有灵敏的听觉和嗅觉。"),
+    Document(page_content="猫是肉食性动物，常通过气味辨认环境。"),
+]
+# 按目标长度切分长文档；适当重叠有助于保留文本块边界的上下文。
+text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
+chunks = text_splitter.split_documents(docs)
+
+# 同一个 Embedding 实例用于文档和查询，确保使用兼容的向量表示。
+embeddings = GLMEmbeddings(model="embedding-2")
+# 为文档块生成向量并存入 Chroma，建立可供检索的知识库。
+vector_store = Chroma.from_documents(documents=chunks, embedding=embeddings)
+# 将向量存储封装为检索器，设置最多返回两个文档块。
+retriever = vector_store.as_retriever(search_kwargs={"k": 2})
+
+# 输入问题后，检索器查找相关文档；返回值是 Document 列表。
+results = retriever.invoke("猫的感官特点是什么？")
+for document in results:
+    print(document.page_content)  # 读取每个检索结果的正文
+```
+
+- **文档：`Document`**
+    - **创建实例参数**
+        - `page_content`：文档正文；可选的 `metadata` 用于保存来源等附加信息。本例直接提供文本，不涉及文件加载。
+- **文本切分：`RecursiveCharacterTextSplitter`**
+    - **创建实例参数**
+        - `chunk_size=500`：文本块的目标长度；`chunk_overlap=50`：相邻块期望保留的重叠长度。本例文本较短，可能不会再被拆分。
+    - **实例调用方法**
+        - `text_splitter.split_documents(docs)` 接收 `Document` 列表，返回切分后的文档块列表。
+- **嵌入模型：`GLMEmbeddings`**
+    - **创建实例参数**
+        - `model="embedding-2"`：选择项目适配器使用的嵌入模型；服务地址和密钥从项目环境配置中读取。
+- **向量存储：`Chroma.from_documents()`**
+    - **创建实例参数**
+        - `documents=chunks`：待写入的文档块；`embedding=embeddings`：用于文档和查询向量化的实例。该方法返回 Chroma 向量存储。
+- **检索器：`VectorStore.as_retriever()`**
+    - **实例调用方法**
+        - `vector_store.as_retriever(search_kwargs={"k": 2})` 返回 Retriever；这里 `k` 指最多返回两个文档。
+        - `retriever.invoke(query)` 接收查询字符串，返回 `Document` 列表；通过每项的 `page_content` 读取正文，也可通过 `metadata` 查看元数据。
+
+结果数量和顺序取决于数据、模型与检索配置；没有可用结果时列表可能为空。示例默认使用临时存储，若需要重启后保留资料，应配置持久化；资料更新后也需更新对应记录。检索结果仅是候选内容，不能保证正确或足以回答问题。
+
+参考：[文本切分 API](https://reference.langchain.com/python/langchain-text-splitters)、[Chroma.from_documents API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma/from_documents)、[VectorStore.as_retriever API](https://reference.langchain.com/python/langchain-core/vectorstores/base/VectorStore/as_retriever) 和 [BaseRetriever API](https://reference.langchain.com/python/langchain-core/retrievers/BaseRetriever)。本次调整时官方页面不可访问，API 行为以实际使用版本的文档为准。
 
 # 微调
 
