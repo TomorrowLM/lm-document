@@ -4930,25 +4930,36 @@ RAG 通常分为**知识库准备**和**问答过程**：前者将资料整理�
 
 余弦相似度衡量两个非零向量方向的接近程度，等于两个向量夹角的余弦值，范围为 -1 到 1。数值越大，方向越接近；它不受向量正向缩放的影响。零向量无法直接计算余弦相似度。
 
-<img src="img/AI/image-20260319173752533.png" alt="两个向量的夹角" style="zoom:33%;" />
+<img src="img/AI/image-20260319173752533.png" alt="两个向量的夹角" style="zoom:33%;" width="50%" />
 
-余弦相似度的计算公式是：
+**计算公式**
 
 $$
 \cos(A, B) = \frac{A \cdot B}{\lVert A \rVert \times \lVert B \rVert}
 $$
 
-其中，$A \cdot B$ 是点积，$\lVert A \rVert$ 和 $\lVert B \rVert$ 分别是向量长度。点积与向量夹角 $\theta$ 的关系是：
+- $A \cdot B$：两个向量的点积。
+- $\lVert A \rVert$、$\lVert B \rVert$：两个向量各自的范数，即向量长度。
+
+**为什么要除以范数的乘积？**
+
+点积同时受向量长度和夹角 $\theta$ 影响：
 
 $$
 A \cdot B = \lVert A \rVert \times \lVert B \rVert \times \cos\theta
 $$
 
-因此，点积除以两个向量的长度乘积后，就消除了长度对结果的影响，得到夹角的余弦值。
+除以两个向量的长度乘积后，就消除了长度对结果的影响，得到只反映方向夹角的余弦值。
 
-例如 `[1, 0]` 与 `[2, 0]` 方向相同，余弦相似度为 1；方向垂直时为 0，方向相反时为 -1。这些数值描述向量方向，不能直接等同于真实语义关系。
+**如何理解结果？**
 
-在语义搜索中，如果所用 Embedding 模型适合余弦相似度，可以用它比较问题和文档向量的方向，找到可能相关的文本。
+| 向量方向 | 夹角 | 余弦相似度 | 示例 |
+| --- | --- | --- | --- |
+| 相同 | $0^\circ$ | 1 | `[1, 0]` 与 `[2, 0]` |
+| 垂直 | $90^\circ$ | 0 | `[1, 0]` 与 `[0, 1]` |
+| 相反 | $180^\circ$ | -1 | `[1, 0]` 与 `[-1, 0]` |
+
+**在语义搜索中的作用**：如果所用 Embedding 模型适合余弦相似度，可以用它比较问题和文档向量的方向，找到可能相关的文本。相似度描述的是向量方向，不能直接等同于真实语义关系。
 
 ###### 欧氏距离
 
@@ -5217,26 +5228,30 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from core import GLMEmbeddings
 
-# 将原始文本封装为 Document，供后续切分和检索。
+# 一、知识库准备
+# 1. 准备文档：将文本封装为 Document，供后续切分和检索。
 docs = [
     Document(page_content="猫具有灵敏的听觉和嗅觉。"),
     Document(page_content="猫是肉食性动物，常通过气味辨认环境。"),
 ]
-# 按目标长度切分长文档；适当重叠有助于保留文本块边界的上下文。
+
+# 2. 切分文档：控制文本块长度，通过重叠保留边界处的上下文。
 text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
 chunks = text_splitter.split_documents(docs)
 
-# 同一个 Embedding 实例用于文档和查询，确保使用兼容的向量表示。
+# 3. 建立向量存储：Embedding 将文档块转为向量，Chroma 保存文档及向量。
+# 同一 Embedding 实例也用于查询，以保持文档和查询的向量表示兼容。
 embeddings = GLMEmbeddings(model="embedding-2")
-# 为文档块生成向量并存入 Chroma，建立可供检索的知识库。
 vector_store = Chroma.from_documents(documents=chunks, embedding=embeddings)
-# 将向量存储封装为检索器，设置最多返回两个文档块。
+
+# 二、文档检索
+# 4. 创建检索器：封装向量存储，设置最多返回两个文档块。
 retriever = vector_store.as_retriever(search_kwargs={"k": 2})
 
-# 输入问题后，检索器查找相关文档；返回值是 Document 列表。
+# 5. 查询文档：输入问题，返回相关的 Document 列表。
 results = retriever.invoke("猫的感官特点是什么？")
 for document in results:
-    print(document.page_content)  # 读取每个检索结果的正文
+    print(document.page_content)  # 读取检索结果的正文
 ```
 
 - **文档：`Document`**
