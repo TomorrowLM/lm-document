@@ -75,15 +75,72 @@ SHOW TABLES;                                  -- 新库中通常没有表
 
 建表时要为每列指定类型，它决定可存储的值和操作方式。
 
-| 类型 | 用途与限制 |
-| --- | --- |
-| `TINYINT`、`SMALLINT`、`MEDIUMINT`、`INT`、`BIGINT` | 整数，按范围选择；`UNSIGNED` 表示非负，显示宽度不代表取值范围 |
-| `DECIMAL(M,D)` | 精确十进制，例如金额；M 是总位数，D 是小数位数 |
-| `FLOAT`、`DOUBLE` | 近似浮点数，可能有精度误差 |
-| `CHAR`、`VARCHAR`、`TEXT` | 分别适合定长、变长和较长文本；实际长度限制受字符集等因素影响 |
-| `BINARY`、`VARBINARY`、`BLOB` | 二进制字节，比较方式与文本不同 |
-| `DATE`、`TIME`、`DATETIME`、`TIMESTAMP`、`YEAR` | 日期时间；`TIMESTAMP` 涉及会话时区转换，范围不同于 `DATETIME` |
-| `ENUM`、`SET` | 从预设值选一个或多个；变更候选值需要评估表结构维护成本 |
+#### 整数类型
+
+整数类型用于保存没有小数部分的数值。类型越大，可表示的范围越大；选择时以业务可能达到的范围为准。
+
+| 类型 | 存储空间 | 有符号取值范围 | 常见用途 |
+| --- | ---: | --- | --- |
+| `TINYINT` | 1 字节 | -128～127 | 小范围状态值 |
+| `SMALLINT` | 2 字节 | -32,768～32,767 | 数量较小的整数 |
+| `MEDIUMINT` | 3 字节 | -8,388,608～8,388,607 | 介于 `SMALLINT` 和 `INT` 之间的整数 |
+| `INT`（`INTEGER`） | 4 字节 | -2,147,483,648～2,147,483,647 | 普通编号、数量 |
+| `BIGINT` | 8 字节 | -2⁶³～2⁶³-1 | 可能超过 `INT` 范围的大编号或计数 |
+
+以上是默认有符号范围；指定 `UNSIGNED` 后整数从 0 开始，例如 `TINYINT UNSIGNED` 的范围为 0～255。类型后面的旧式显示宽度不改变取值范围，也不是位数限制。
+
+#### 小数类型
+
+| 类型 | 区别 | 适用场景 |
+| --- | --- | --- |
+| `DECIMAL(M,D)` | 精确十进制；`M` 是总位数，`D` 是小数位数 | 金额、精确计量，例如 `DECIMAL(5,2)` 可以表示 -999.99～999.99 |
+| `FLOAT` | 近似浮点数，通常占 4 字节 | 可接受精度误差、数值范围较大的测量值 |
+| `DOUBLE` | 近似浮点数，通常占 8 字节，精度高于 `FLOAT` | 需要更高近似精度的计算 |
+
+浮点数不保证精确表示所有十进制小数；金融金额通常使用 `DECIMAL`，并根据业务定义小数位和舍入规则。
+
+#### 字符串类型
+
+| 类型 | 区别 | 适用场景 |
+| --- | --- | --- |
+| `CHAR(N)` | 定长字符列，存储时按定义长度填充空格；取出时尾部空格的处理受 SQL 模式等影响 | 长度接近固定的短文本，如固定长度代码 |
+| `VARCHAR(N)` | 变长字符列，只保存实际内容及长度信息；`N` 指字符数 | 长度不固定的姓名、标题 |
+| `TEXT` | 较长文本，属于 `TEXT` 类型家族 | 文章正文、备注等较长内容 |
+
+`CHAR`、`VARCHAR` 和 `TEXT` 都受字符集和排序规则影响；`VARCHAR` 的实际可用长度还受字符集、其他列和行大小限制。`TEXT` 家族包含 `TINYTEXT`、`TEXT`、`MEDIUMTEXT`、`LONGTEXT`，容量依次增大；其中 `TEXT` 最多约 65,535 字节，可保存的字符数取决于编码。
+
+#### 二进制类型
+
+| 类型 | 区别 | 适用场景 |
+| --- | --- | --- |
+| `BINARY(N)` | 定长字节串，长度不足时填充 `0x00` | 固定长度的二进制标识 |
+| `VARBINARY(N)` | 变长字节串，`N` 以字节计 | 长度变化的二进制数据 |
+| `BLOB` | 较大的二进制对象，属于 `BLOB` 类型家族 | 小型文件内容或其他字节数据 |
+
+与文本类型不同，二进制类型按字节处理，`0x00` 填充与 `CHAR` 的空格填充也不同。`BLOB` 家族包括 `TINYBLOB`、`BLOB`、`MEDIUMBLOB`、`LONGBLOB`，容量依次增大；是否直接将文件存入数据库取决于应用需求。
+
+#### 日期与时间类型
+
+| 类型 | 保存内容 | 区别与示例 |
+| --- | --- | --- |
+| `DATE` | 日期 | 年、月、日，例如 `'2026-05-20'` |
+| `TIME` | 时间或时间间隔 | 例如 `'14:30:00'`；也可表示负值或超过 24 小时的间隔 |
+| `DATETIME` | 日期和时间 | 例如 `'2026-05-20 14:30:00'`；不进行 `TIMESTAMP` 的会话时区转换 |
+| `TIMESTAMP` | 日期和时间 | 写入和读取时在会话时区与 UTC 之间转换；可表示的范围小于 `DATETIME` |
+| `YEAR` | 年份 | 以四位年份表示，例如 `2026` |
+
+选择 `DATETIME` 或 `TIMESTAMP` 时，应考虑取值范围、时区和服务器配置。两者都支持指定小数秒精度，例如 `DATETIME(3)` 表示毫秒精度。
+
+#### 预设值类型
+
+| 类型 | 区别 | 示例 |
+| --- | --- | --- |
+| `ENUM` | 从预设列表中选择一个值 | `ENUM('待处理', '已完成')`：记录一个状态 |
+| `SET` | 从预设列表中选择零个或多个值 | `SET('阅读', '运动', '音乐')`：记录多个选项 |
+
+候选值固定在列定义中，调整时需要评估表结构变更；选项变化频繁或需要单独维护时，可以考虑使用关联表。非法值的处理受 SQL 模式影响，应在目标环境验证。
+
+类型参考：[整数](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/integer-types.html)、[CHAR 和 VARCHAR](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/char.html)、[日期时间](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/datetime.html)、[ENUM](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/enum.html)、[SET](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/set.html)。本文以 MySQL 8.0 为参考；各类型的具体限制和 SQL 模式兼容性仍应根据实际版本核实。
 
 ![原资料：常用列类型分类](img/mysql/sNtUht.png)
 旧教材中的整数显示宽度、`ZEROFILL`、`FLOAT(M,D)` 和两位 `YEAR` 存在版本差异或已弃用，不建议作为新设计基础。
@@ -116,13 +173,68 @@ SHOW CREATE TABLE students;            -- 查看完整创建定义
 
 ### 3.5 修改、重命名和删除表
 
+`ALTER TABLE` 用于修改已有表的结构。以下操作依次演示添加、修改、重命名和删除列；请在前面创建的练习表中按顺序执行。
+
+#### 添加列
+
+使用 `ADD COLUMN` 添加字段；例如，为学生表增加一个允许为空的邮箱字段：
+
 ```sql
+-- 为已有表添加邮箱列，最多保存 200 个字符。
 ALTER TABLE students ADD COLUMN email VARCHAR(200);
+```
+
+#### 修改列定义
+
+使用 `MODIFY COLUMN` 调整已有列的类型或其他属性，列名保持不变：
+
+```sql
+-- 将邮箱列的最大长度从 200 个字符调整为 255 个字符。
 ALTER TABLE students MODIFY COLUMN email VARCHAR(255);
+```
+
+#### 重命名列
+
+使用 `CHANGE COLUMN` 指定旧列名、新列名和完整的新列定义：
+
+```sql
+-- 将 email 改名为 contact_email，并保留字符类型和长度。
 ALTER TABLE students CHANGE COLUMN email contact_email VARCHAR(255);
+```
+
+`MODIFY` 和 `CHANGE` 会重写列定义；需要保留的类型、默认值和其他列属性应在新定义中写明。它们操作的是列定义，不应理解为自动删除现有索引或外键。
+
+#### 删除列
+
+使用 `DROP COLUMN` 删除不再需要的字段：
+
+```sql
+-- 删除练习用的邮箱列，同时删除该列中保存的数据。
 ALTER TABLE students DROP COLUMN contact_email;
 ```
-`ADD` 增列，`MODIFY` 更改列定义，`CHANGE` 可同时更名，`DROP COLUMN` 删除列及其数据。`MODIFY` 和 `CHANGE` 重写列定义时，要保留需要的类型及属性；改表可能耗时、锁表或丢失数据。表也可用 `ALTER TABLE students RENAME TO students_archive;` 重命名，改回时使用 `ALTER TABLE students_archive RENAME TO students;`。`DROP TABLE table_name;` 删除整张表及其数据，可能受外键影响；这些删除与重命名语句仅作说明，不属于本例执行流程。
+
+#### 重命名表
+
+使用 `RENAME TO` 调整表名。下面是独立示例，实际执行后必须改回原名，后续 `students` 示例才能继续使用：
+
+```sql
+-- 将学生表改名；需要继续练习时再恢复原名。
+ALTER TABLE students RENAME TO students_archive;
+ALTER TABLE students_archive RENAME TO students;
+```
+
+#### 删除表
+
+使用 `DROP TABLE` 删除整张表及其中的数据。下面仅演示语法，不要在继续本文练习前执行；外键引用等情况可能限制删除操作。
+
+```sql
+-- 删除指定表；table_name 需替换为实际表名。
+DROP TABLE table_name;
+```
+
+修改和删除表结构可能耗时、锁表或导致数据丢失；应先确认目标和备份。上述语句通常在成功时返回操作状态而非查询结果；可用 `DESCRIBE students;` 或 `SHOW CREATE TABLE students;` 检查结构变化。
+
+#### 为后续练习准备字段
 
 为后续练习增加成绩、班级编号和创建时间三个字段。班级编号此时只是普通整数列，第 7 章再介绍它与班级表的关系。
 
