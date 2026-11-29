@@ -249,66 +249,169 @@ ALTER TABLE students
 
 ## 4. 数据的增删改查
 
+本章沿用前面创建的空 `students` 表，按顺序执行练习。每条修改语句执行后，客户端通常显示操作状态和受影响行数。
 
-### 4.1 插入数据：INSERT
+### 4.1 增：插入数据
 
-`INSERT` 接收列名和值，成功后客户端显示受影响行数；显式列名能避免依赖列顺序。未指定的列此处为 `NULL`。
+#### 4.1.1 INSERT 的基本用法
+
+`INSERT INTO 表名 (列名列表) VALUES (值列表)` 将一条记录写入表。列和值的数量、顺序与类型应相互匹配。
+
+#### 4.1.2 插入一条或多条数据
 
 ```sql
+-- 插入一条记录；未指定的 created_at 在当前表中为 NULL。
+INSERT INTO students (id, name, class_id, age, score)
+VALUES (1, '张三', 1, 20, 85.50);
+
+-- 用多组值一次插入两条记录。
 INSERT INTO students (id, name, class_id, age, score) VALUES
-    (1, '张三', 1, 20, 85.50),
     (2, '李四', 1, 22, 91.00),
     (3, '王五', 2, NULL, 78.00);
 ```
 
 ![原资料：插入数据及受影响行数](img/mysql/sNUgS0.png)
 
-图片仅说明插入写法，图中数据与本文无关；省略列名时值须与表列顺序匹配，且可能违反约束。`INSERT ... SELECT` 可把查询结果写入已有表，目标列和查询结果数量、类型须兼容。唯一键冲突时可考虑 `INSERT ... ON DUPLICATE KEY UPDATE`；`REPLACE` 涉及删除冲突行后插入，可能影响外键或触发器，并非普通更新。
+图片来自旧资料，字段和数据与本例不同。
 
-### 4.2 查询数据：SELECT
+#### 4.1.3 指定列与省略列名
 
-`SELECT` 从指定表中读取需要的列，返回结果集；`*` 表示所有列。
+显式指定列可避免依赖表的列顺序。省略列名时，值必须与表中所有列的顺序和数量匹配；未提供列时，数据库会根据列定义、默认值及 SQL 模式处理，不能一概认为都填入 `NULL`。
 
-```sql
-SELECT * FROM students;          -- 查看全部列和行
-SELECT name, score FROM students; -- 查看所有学生的姓名和成绩
-```
+#### 4.1.4 使用查询结果插入
 
-### 4.3 按条件筛选：WHERE、NULL、LIKE
+`INSERT INTO 目标表 (列列表) SELECT ...` 将查询结果写入已有目标表；目标列与查询结果的数量和类型必须兼容。该语法通常用于复制或整理数据，本练习无需执行额外插入。
 
-`WHERE` 逐行筛选，可用比较运算符、`AND`、`OR`、`IN`、`BETWEEN`。`LIKE` 的 `%` 匹配零个或多个字符，`_` 匹配一个字符，比较还受排序规则影响。
-`NULL` 与 0、空字符串不同；判断未知值用 `IS NULL` 或 `IS NOT NULL`。
+#### 4.1.5 唯一键冲突：更新与替换
 
-```sql
-SELECT name, score FROM students WHERE id = 1; -- 返回张三及 85.50
-SELECT name FROM students WHERE age IS NULL;   -- 返回王五
-SELECT name FROM students WHERE name LIKE '张%'; -- 返回张三
-```
+当主键或唯一键发生冲突时，`INSERT ... ON DUPLICATE KEY UPDATE` 可转为更新；`REPLACE` 则可能删除冲突行再插入，会影响外键和触发器。当前练习表尚无唯一键，第 5 章介绍约束，此处先了解用途。
 
-### 4.4 排序、去重和分页
+### 4.2 删：删除数据
 
-`DISTINCT` 对选出的整行去重。`ORDER BY` 的 `ASC` 是升序、`DESC` 是降序；不指定排序时结果顺序不保证。
-`LIMIT count OFFSET offset` 限制数量与偏移，从 0 开始；每页 10 行、第 3 页为 `LIMIT 10 OFFSET 20`。分页应指定稳定排序，数据变化时偏移分页仍可能重复或遗漏。
+#### 4.2.1 DELETE 的基本用法
+
+`DELETE FROM 表名 WHERE 条件` 删除符合条件的行；省略 `WHERE` 会删除整张表的数据。
+
+#### 4.2.2 按条件删除
 
 ```sql
-SELECT DISTINCT class_id FROM students; -- 返回不重复的班级编号 1、2
-SELECT name, score FROM students
-ORDER BY score DESC, id ASC              -- 成绩相同时按编号升序
-LIMIT 2 OFFSET 0;                        -- 返回成绩最高的两人
-```
-
-### 4.5 修改与删除数据：UPDATE、DELETE
-
-```sql
-SELECT * FROM students WHERE id = 1; -- 先确认目标
-UPDATE students SET score = 90.00 WHERE id = 1;
-SELECT * FROM students WHERE id = 3;
+-- 删除编号为 3 的练习记录，保留张三和李四。
 DELETE FROM students WHERE id = 3;
 ```
 
-更新把张三的成绩改为 90.00，删除移除王五；客户端报告受影响行数。省略 `WHERE` 会影响全部行，操作前先用相同条件查询。后续学生表保留张三和李四，均属班级 1，成绩分别为 90.00 和 91.00。
+#### 4.2.3 删除前确认影响范围
 
-`DELETE FROM students` 会删除所有行；`TRUNCATE TABLE students` 清空整表，属于 DDL，有隐式提交等限制，不能当作可回滚的逐行删除，还可能受外键限制。这两条仅供认识，不在本例中执行。
+执行删除前，可以用相同的条件检查目标，例如 `SELECT * FROM students WHERE id = 3;`。该查询应在上面的删除语句之前执行；删除后再查通常不返回该记录。应结合备份和事务评估恢复方式。
+
+#### 4.2.4 清空表：DELETE 与 TRUNCATE
+
+`DELETE FROM students;` 逐行删除所有记录；`TRUNCATE TABLE students;` 清空整表，属于 DDL，涉及隐式提交，并可能受外键限制。两者不应视为同一种可回滚操作；本练习不执行清空。
+
+### 4.3 改：修改数据
+
+#### 4.3.1 UPDATE 的基本用法
+
+`UPDATE 表名 SET 列名 = 值 WHERE 条件` 修改匹配的行；省略 `WHERE` 会影响所有行。
+
+#### 4.3.2 修改一个或多个字段
+
+```sql
+-- 将张三的成绩改为 90；逗号还可分隔多个列的赋值。
+UPDATE students SET score = 90.00 WHERE id = 1;
+```
+
+例如 `SET score = 90.00, age = 20` 可同时修改成绩和年龄；当前练习不重复执行。执行后张三的成绩为 90.00，李四为 91.00。
+
+#### 4.3.3 按条件修改及确认影响范围
+
+修改前先用相同的 `WHERE` 条件查询，例如 `SELECT * FROM students WHERE id = 1;`，确认目标后再执行更新；同时注意编号尚未设置唯一约束，条件可能匹配多行。
+
+### 4.4 查：查询数据
+
+#### 4.4.1 SELECT 的基本用法
+
+`SELECT` 返回结果集，不修改表中数据；`*` 表示所有列。
+
+```sql
+SELECT * FROM students; -- 返回当前保留的张三和李四
+```
+
+#### 4.4.2 查询指定列与设置别名
+
+```sql
+-- 只返回姓名和成绩，并为结果列指定易读的名字。
+SELECT name AS student_name, score AS student_score FROM students;
+```
+
+`AS` 后的别名仅用于查询结果，不会重命名表中的列。
+
+#### 4.4.3 条件筛选：WHERE
+
+```sql
+-- 返回编号为 1 的学生及其成绩 90.00。
+SELECT name, score FROM students WHERE id = 1;
+```
+
+`WHERE` 对行进行条件筛选，支持 `=`、`<>`、`>`、`<=` 等比较运算符。
+
+#### 4.4.4 多条件、范围与集合
+
+```sql
+-- 同时属于班级 1 且成绩不低于 90 分。
+SELECT name FROM students WHERE class_id = 1 AND score >= 90;
+-- 成绩位于 90 到 100 之间，BETWEEN 包含两端。
+SELECT name FROM students WHERE score BETWEEN 90 AND 100;
+-- 筛选编号为 1 或 2 的学生。
+SELECT name FROM students WHERE id IN (1, 2);
+```
+
+`AND` 要求条件同时成立；`OR` 要求至少一个条件成立；`NOT` 用于否定条件。必要时使用括号明确运算顺序。
+
+#### 4.4.5 空值判断：IS NULL
+
+`NULL` 表示未知或缺失，不等于 0 或空字符串；判断时使用 `IS NULL` 或 `IS NOT NULL`，而不是 `= NULL`。
+
+```sql
+-- 两条记录均未提供创建时间，故此处返回张三和李四。
+SELECT name FROM students WHERE created_at IS NULL;
+```
+
+#### 4.4.6 模糊匹配：LIKE
+
+`%` 匹配零个或多个字符，`_` 匹配一个字符；实际比较还受排序规则影响。
+
+```sql
+SELECT name FROM students WHERE name LIKE '张%'; -- 返回张三
+```
+
+#### 4.4.7 查询结果排序：ORDER BY
+
+`ORDER BY` 对查询结果排序，不修改表中的数据或保证表的存储顺序；未指定排序时，不能依赖返回顺序。
+
+```sql
+SELECT id, name, score FROM students
+ORDER BY score DESC, id ASC; -- 成绩降序；成绩相同时编号升序
+```
+
+`ASC` 表示升序，`DESC` 表示降序。结果先显示李四，再显示张三。
+
+#### 4.4.8 去重：DISTINCT
+
+```sql
+-- 按选出的整行去重；当前两人同属班级 1，因此只返回一个 1。
+SELECT DISTINCT class_id FROM students;
+```
+
+#### 4.4.9 限制数量与分页：LIMIT、OFFSET
+
+`LIMIT count OFFSET offset` 返回最多 `count` 行，跳过前 `offset` 行；偏移从 0 开始。
+
+```sql
+-- 按编号排序后返回第一页的第一条记录。
+SELECT id, name FROM students ORDER BY id ASC LIMIT 1 OFFSET 0;
+```
+
+页码从 1 开始时，偏移量为 `(页码 - 1) × 每页条数`；例如每页 10 行、第 3 页使用 `LIMIT 10 OFFSET 20`。分页应指定稳定排序；数据发生变化时，偏移分页仍可能重复或遗漏记录。
 
 ## 5. 约束与表设计
 
