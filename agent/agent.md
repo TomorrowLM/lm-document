@@ -5217,40 +5217,63 @@ for document in results:
 
 ### Chroma
 
-LangChain 为不同的向量存储提供统一接口。下面分别用 Chroma 和 FAISS 演示写入与相似度搜索；示例使用相同的文档和 Embedding 模型，便于比较。运行前安装 `langchain-chroma`、`langchain-community`、`faiss-cpu` 和 `langchain-openai`，并配置 `OPENAI_API_KEY`。嵌入和查询会请求模型服务，可能产生费用。
+Chroma 是向量数据库，`langchain_chroma.Chroma` 是 LangChain 对它的集成。持久化适用于需要在程序退出后保留文档和向量的场景：写入时指定目录和集合名，之后使用相同的目录、集合名和 Embedding 模型重新打开。
+
+下面使用 `langchain-chroma` 和项目的 `GLMEmbeddings`；运行时需能导入项目的 `core` 模块。GLM 需要配置 `GLM_API_KEY` 和 `GLM_BASE_URL`；配置缺失或首次请求失败时，适配器会尝试使用 Hugging Face 模型，可能需要下载模型文件。调用 GLM 服务可能产生费用。后面的 FAISS 示例使用 `langchain-community`、`faiss-cpu`、`langchain-openai` 和 `OPENAI_API_KEY`。
 
 ```python
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from langchain_openai import OpenAIEmbeddings
+from core.embedding import GLMEmbeddings
 
 documents = [
     Document(page_content="苹果的英文是 apple。"),
     Document(page_content="香蕉的英文是 banana。"),
 ]
-embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+embeddings = GLMEmbeddings()
 
-# Chroma 保存文档及其向量，并按相似度查找相关文档。
+# 生成文档向量并写入本地持久化集合。
 vector_store = Chroma.from_documents(
     documents=documents,
     embedding=embeddings,
+    persist_directory="./chroma_db",
     collection_name="fruit_demo",
 )
-results = vector_store.similarity_search("苹果用英语怎么说？", k=1)
-print(results[0].page_content)
+
+# 重新打开相同目录和集合，使用相同模型生成查询向量。
+reloaded_store = Chroma(
+    persist_directory="./chroma_db",
+    collection_name="fruit_demo",
+    embedding_function=embeddings,
+    create_collection_if_not_exists=False,
+)
+results = reloaded_store.similarity_search("苹果用英语怎么说？", k=1)
+if results:
+    print(results[0].page_content)
 ```
 
-- **创建实例参数**
-    - `Chroma.from_documents(documents, embedding, collection_name)`：根据文档列表和 Embedding 对象创建向量存储；`collection_name` 用于标识 Chroma 集合。
-- **实例调用方法**
-    - `vector_store.similarity_search(query, k=1)`：按查询文本查找最相似的文档。
-        - 输入参数
-            - `query`：用于搜索的文本；内部会使用创建向量存储时提供的 Embedding 对象转换为查询向量。
-            - `k`：最多返回的文档数量。
-        - 响应参数
-            - 返回值：按相关程度排序的 `Document` 列表；`page_content` 是文档文本，`metadata` 是文档元数据。
+- **`GLMEmbeddings`**
+    - **创建实例参数**
+        - `GLMEmbeddings()`：优先使用默认的 GLM `embedding-2` 模型；兜底模型默认是 `all-MiniLM-L6-v2`，可通过 `fallback_model` 指定。
+- **`Chroma.from_documents()`**
+    - **创建实例参数**
+        - `documents`：待写入的 `Document` 列表；方法生成向量并返回 `Chroma` 向量存储。
+        - `embedding`：用于生成文档向量和查询向量的 Embedding 对象。
+        - `persist_directory`：本地持久化目录；相对路径以程序运行时的当前工作目录为基准。不指定时，本例使用的本地存储不会在程序退出后保留。
+        - `collection_name`：集合名称，用于在存储中区分数据集合。
+- **`Chroma`**
+    - **创建实例参数**
+        - `persist_directory` 和 `collection_name`：与写入时保持一致，才能打开同一集合。
+        - `embedding_function`：查询时使用的 Embedding 对象；需与写入时使用相同模型。
+        - `create_collection_if_not_exists=False`：集合不存在时抛出错误，避免误把新建空集合当成已保存的数据。默认值为 `True`。
+    - **实例调用方法**
+        - `reloaded_store.similarity_search(query, k=1)`：按查询文本查找相关文档。
+            - 输入参数：`query` 是查询文本；`k` 是最多返回的文档数。
+            - 返回值：按相关程度排序的 `Document` 列表，可能为空；`page_content` 是正文，`metadata` 是元数据。
 
-Chroma 是向量数据库；`langchain_chroma.Chroma` 是 LangChain 对它的集成。默认示例在本地运行，不需要 Chroma 云端密钥；如需在应用重启后保留数据，应按 Chroma 的持久化配置创建存储。
+本地 Chroma 不需要云端密钥。重复运行 `from_documents()` 会再次写入文档；未指定固定 ID 时可能产生重复记录。重新打开已有集合只需调用 `Chroma(...)`，不必再次执行写入。不同模型的向量不可混用：即使 GLM 自动切换到 Hugging Face，也应使用该模型专属的集合或重新建立索引。
+
+以上接口根据本地 `langchain-chroma 1.1.0` 核对；参考 [Chroma 集成 API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma)。本次官方页面未能访问。
 
 ### FAISS
 
