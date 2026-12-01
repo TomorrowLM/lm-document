@@ -5273,6 +5273,63 @@ if results:
 
 本地 Chroma 不需要云端密钥。重复运行 `from_documents()` 会再次写入文档；未指定固定 ID 时可能产生重复记录。重新打开已有集合只需调用 `Chroma(...)`，不必再次执行写入。不同模型的向量不可混用：即使 GLM 自动切换到 Hugging Face，也应使用该模型专属的集合或重新建立索引。
 
+#### 本地持久化数据的内部关系
+
+以下关系以项目锁定的 `chromadb 1.5.9` 为例，展示片段如何按用途存储，以及查询如何从命中 ID 找回片段正文。表结构属于 Chroma 内部实现，其他版本可能不同。
+
+```mermaid
+flowchart LR
+    C["collections 表<br/>确定集合"] --> S["segments 表<br/>按 collection 关联数据段"]
+
+    S -->|scope = VECTOR| VS["VECTOR 段<br/>segments.id"]
+    VS --> Dir["向量索引目录<br/>&lt;persist_directory&gt;/&lt;segments.id&gt;/"]
+    Dir --> HNSW["HNSW 索引文件"]
+
+    S -->|scope = METADATA| MS["METADATA 段"]
+
+    D["原始文档"] --> Split["切分成片段"]
+    Split --> E["embeddings 表<br/>embedding_id、内部 id、segment_id 等"]
+    Split --> Embed["Embedding 模型<br/>生成片段向量"]
+    Embed --> HNSW
+    E -->|"embedding_id 对应索引记录"| HNSW
+
+    E -->|"内部 id 关联"| M["embedding_metadata 表<br/>key = chroma:document 时，string_value 是片段正文"]
+    MS --> M
+
+    Q["查询文本"] --> QE["同一 Embedding 模型<br/>生成查询向量"]
+    QE --> HNSW
+    HNSW -->|"返回命中的 embedding_id"| E
+    E -->|"通过内部 id 关联"| M
+    M --> R["取回片段正文和元数据"]
+```
+
+以下列出与图中存取关系相关的字段，并非完整表结构：
+
+- `collections`：集合信息
+    - `id`：集合的内部 ID。
+    - `name`：集合名称。
+- `segments`：集合的数据段
+    - `id`：数据段 ID；当 `scope = VECTOR` 时，对应持久化目录中的 HNSW 索引目录。
+    - `type`：数据段的实现类型，例如本地 HNSW 向量段或 SQLite 元数据段。
+    - `scope`：数据段用途，例如 `VECTOR` 或 `METADATA`。
+    - `collection`：所属集合的 ID，对应 `collections.id`。
+- `embeddings`：记录索引
+    - `id`：SQLite 内部记录 ID，用于关联元数据。
+    - `segment_id`：所属元数据段的 ID。
+    - `embedding_id`：记录 ID，即添加记录时提供的 ID。
+    - `seq_id`：记录对应的写入操作序号。
+- `embedding_metadata`：片段正文和标量元数据
+    - `id`：对应 `embeddings.id`，用于关联记录。
+    - `key`：元数据键；`chroma:document` 表示片段正文。
+    - `string_value`：字符串值；当 `key` 为 `chroma:document` 时保存片段正文。
+    - `int_value`、`float_value`、`bool_value`：分别保存整数、浮点数和布尔值元数据。
+
+**流程说明：**
+
+- 写入时，文档先切分成片段；每个片段作为一条记录写入集合。`embeddings` 保存记录 ID 和内部关联信息，`embedding_metadata` 保存片段正文和标量元数据，正文对应 `key = 'chroma:document'` 的 `string_value`。
+- `segments` 表中的 `scope = VECTOR` 行描述向量数据段；该行的 `id` 对应持久化目录下的 HNSW 索引子目录，例如 `<persist_directory>/<segments.id>/`。向量不存放在 SQLite 的正文列中。
+- 查询时，查询文本先转成向量，在对应的 HNSW 索引中搜索并获得命中的 `embedding_id`；Chroma 再通过 `embeddings` 中的内部 `id` 关联 `embedding_metadata`，取回片段正文和元数据。
+
 以上接口根据本地 `langchain-chroma 1.1.0` 核对；参考 [Chroma 集成 API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma)。本次官方页面未能访问。
 
 ### FAISS
