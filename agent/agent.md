@@ -5238,6 +5238,7 @@ vector_store = Chroma.from_documents(
     embedding=embeddings,
     persist_directory="./chroma_db",
     collection_name="fruit_demo",
+    ids=["apple", "banana"],  # 固定 ID，便于按记录操作。
 )
 
 # 重新打开相同目录和集合，使用相同模型生成查询向量。
@@ -5250,28 +5251,60 @@ reloaded_store = Chroma(
 results = reloaded_store.similarity_search("苹果用英语怎么说？", k=1)
 if results:
     print(results[0].page_content)
+
+# 在 from_documents() 返回的实例上按 ID 查看、更新和删除记录。
+print("更新前：", vector_store._collection.get(ids=["apple"]))
+vector_store.update_document(
+    document_id="apple",
+    document=Document(page_content="苹果的英文是 apple。", metadata={"category": "水果"}),
+)
+print("更新后：", vector_store._collection.get(ids=["apple"]))
+
+# 按 ID 删除另一条记录，并查看集合中的记录总数。
+print("删除前数量：", vector_store._collection.count())
+vector_store._collection.delete(ids=["banana"])
+print("删除后数量：", vector_store._collection.count())
+print("删除后记录：", vector_store._collection.get(ids=["banana"]))
 ```
 
 - **`GLMEmbeddings`**
     - **创建实例参数**
         - `GLMEmbeddings()`：优先使用默认的 GLM `embedding-2` 模型；兜底模型默认是 `all-MiniLM-L6-v2`，可通过 `fallback_model` 指定。
-- **`Chroma.from_documents()`**
-    - **创建实例参数**
-        - `documents`：待写入的 `Document` 列表；方法生成向量并返回 `Chroma` 向量存储。
-        - `embedding`：用于生成文档向量和查询向量的 Embedding 对象。
-        - `persist_directory`：本地持久化目录；相对路径以程序运行时的当前工作目录为基准。不指定时，本例使用的本地存储不会在程序退出后保留。
-        - `collection_name`：集合名称，用于在存储中区分数据集合。
 - **`Chroma`**
     - **创建实例参数**
-        - `persist_directory` 和 `collection_name`：与写入时保持一致，才能打开同一集合。
-        - `embedding_function`：查询时使用的 Embedding 对象；需与写入时使用相同模型。
-        - `create_collection_if_not_exists=False`：集合不存在时抛出错误，避免误把新建空集合当成已保存的数据。默认值为 `True`。
+        - `Chroma.from_documents(...)`：将文档写入集合，返回 `Chroma` 实例，本例保存为 `vector_store`。
+            - `documents`：待写入的 `Document` 列表。
+            - `embedding`：生成文档和查询向量的 Embedding 对象。
+            - `persist_directory`：持久化目录；相对路径以运行时的当前工作目录为基准。省略时，本例的本地数据不会在程序退出后保留。
+            - `collection_name`：集合名称。
+            - `ids`：与文档按顺序一一对应的记录 ID 列表，用于精确定位记录。
+        - `Chroma(...)`：打开或创建集合，返回 `Chroma` 实例，本例保存为 `reloaded_store`。
+            - `persist_directory`：持久化目录，打开已有数据时与写入时保持一致。
+            - `collection_name`：集合名称，打开已有数据时与写入时保持一致。
+            - `embedding_function`：查询和更新时使用的 Embedding 对象，需与写入时使用相同模型。
+            - `create_collection_if_not_exists=False`：集合不存在时抛出错误；默认值 `True` 会在集合不存在时创建集合。
     - **实例调用方法**
-        - `reloaded_store.similarity_search(query, k=1)`：按查询文本查找相关文档。
-            - 输入参数：`query` 是查询文本；`k` 是最多返回的文档数。
-            - 返回值：按相关程度排序的 `Document` 列表，可能为空；`page_content` 是正文，`metadata` 是元数据。
+        - 两种创建方式都返回 `Chroma` 实例。本例的 `vector_store` 和 `reloaded_store` 指向同一集合；以下方法可由配置适用的任一实例调用。
+        - `reloaded_store.similarity_search(query, k=1)`：按查询文本搜索相关文档。
+            - 输入参数：`query` 是查询文本；`k` 是最多返回的文档数量。
+            - 返回值：`Document` 列表，可能为空；每项的 `page_content` 是正文，`metadata` 是元数据。
+        - `vector_store.update_document(document_id="apple", document=updated_document)`：更新指定 ID 的文档，并重新生成其向量。
+            - 输入参数：`document_id` 是目标记录 ID；`document` 是包含新正文和元数据的 `Document`。
+            - 返回值：`None`。目标 ID 必须与要更新的文档对应，不能假定相似度搜索结果与原始 ID 顺序一致。
+        - `vector_store.get(ids=["apple"])`：公开的按 ID 读取接口；`ids` 是记录 ID 列表，也可通过 `limit` 和 `offset` 分页。返回包含记录 ID、文档和元数据等字段的字典。
+        - `vector_store.delete(ids=["banana"])`：公开的按 ID 删除接口；`ids` 是记录 ID 列表，返回 `None`。
+- **Chroma 内部集合**
+    - 示例通过 `vector_store._collection` 访问底层集合；以下方法属于该集合对象，不是 `Chroma` 的实例方法。
+    - **实例调用方法**
+        - `vector_store._collection.get(ids=["apple"])`：按 ID 读取记录。
+            - 输入参数：`ids` 是记录 ID 列表；`include` 可指定返回字段，例如 `embeddings`。
+            - 返回值：字典，`ids`、`documents`、`metadatas` 分别包含记录 ID、正文和元数据；未找到时 `ids` 为空列表。
+        - `vector_store._collection.count()`：不传参数，返回集合的记录总数，类型为整数；数量包含集合中的所有记录。
+        - `vector_store._collection.delete(ids=["banana"])`：按 ID 删除记录。
+            - 输入参数：`ids` 是要删除的记录 ID 列表。
+            - 返回值：示例不依赖返回值，通过再次调用 `get()` 和 `count()` 检查删除结果。
 
-本地 Chroma 不需要云端密钥。重复运行 `from_documents()` 会再次写入文档；未指定固定 ID 时可能产生重复记录。重新打开已有集合只需调用 `Chroma(...)`，不必再次执行写入。不同模型的向量不可混用：即使 GLM 自动切换到 Hugging Face，也应使用该模型专属的集合或重新建立索引。
+`_collection` 是 LangChain 集成的内部属性，可能随版本变化；读取和删除通常优先使用上面的公开接口。本地 Chroma 不需要云端密钥。示例会修改持久化集合，并删除 ID 为 `banana` 的记录，建议在专门的练习集合中运行。未指定固定 ID 时重复写入可能产生重复记录；重新打开已有集合只需调用 `Chroma(...)`。不同模型的向量不可混用：即使 GLM 自动切换到 Hugging Face，也应使用该模型专属的集合或重新建立索引。
 
 #### 本地持久化数据的内部关系
 
