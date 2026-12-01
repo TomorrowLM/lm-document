@@ -5219,6 +5219,8 @@ for document in results:
 
 Chroma 是向量数据库，`langchain_chroma.Chroma` 是 LangChain 对它的集成。持久化适用于需要在程序退出后保留文档和向量的场景：写入时指定目录和集合名，之后使用相同的目录、集合名和 Embedding 模型重新打开。
 
+#### 现有 LangChain Chroma 示例及 API 说明
+
 下面使用 `langchain-chroma` 和项目的 `GLMEmbeddings`；运行时需能导入项目的 `core` 模块。GLM 需要配置 `GLM_API_KEY` 和 `GLM_BASE_URL`；配置缺失或首次请求失败时，适配器会尝试使用 Hugging Face 模型，可能需要下载模型文件。调用 GLM 服务可能产生费用。后面的 FAISS 示例使用 `langchain-community`、`faiss-cpu`、`langchain-openai` 和 `OPENAI_API_KEY`。
 
 ```python
@@ -5305,6 +5307,80 @@ print("删除后记录：", vector_store._collection.get(ids=["banana"]))
             - 返回值：示例不依赖返回值，通过再次调用 `get()` 和 `count()` 检查删除结果。
 
 `_collection` 是 LangChain 集成的内部属性，可能随版本变化；读取和删除通常优先使用上面的公开接口。本地 Chroma 不需要云端密钥。示例会修改持久化集合，并删除 ID 为 `banana` 的记录，建议在专门的练习集合中运行。未指定固定 ID 时重复写入可能产生重复记录；重新打开已有集合只需调用 `Chroma(...)`。不同模型的向量不可混用：即使 GLM 自动切换到 Hugging Face，也应使用该模型专属的集合或重新建立索引。
+
+#### 两种本地持久化方式
+
+本地持久化把集合数据保存到磁盘，程序退出后仍可重新打开。上节通过 LangChain 的 `Chroma` 指定目录；也可以先创建 Chroma 原生的持久化客户端，再将该客户端交给 LangChain。
+
+| 对比 | LangChain `Chroma` | Chroma 原生 `PersistentClient` |
+| --- | --- | --- |
+| 客户端管理 | 根据 `persist_directory` 创建本地客户端 | 显式创建客户端，通过 `path` 指定目录 |
+| 示例中的写入 | `Chroma.from_documents()` 接收 `Document`，生成向量并写入 | 先生成向量，再调用原生集合的 `add()` 写入文本和向量 |
+| 使用场景 | 主要使用 LangChain 的文档和检索接口 | 需要直接操作原生客户端和集合，再与 LangChain 配合 |
+
+下面的完整示例使用原生客户端创建集合并写入，随后通过同一客户端和集合名创建 LangChain 向量存储。运行准备与上节相同；示例使用单独目录，重复运行会新增记录。
+
+```python
+from uuid import uuid4
+
+import chromadb
+from langchain_chroma import Chroma
+from core.embedding import GLMEmbeddings
+
+# 显式创建本地持久化客户端，并创建或打开集合。
+client = chromadb.PersistentClient(path="./chroma_native_db")
+collection = client.get_or_create_collection(name="native_fruit_demo")
+embeddings = GLMEmbeddings()
+
+# 文本和向量按相同顺序一一对应；每次写入使用新的 ID。
+texts = ["苹果的英文是 apple。", "香蕉的英文是 banana。"]
+ids = [str(uuid4()) for _ in texts]
+vectors = embeddings.embed_documents(texts)
+collection.add(ids=ids, documents=texts, embeddings=vectors)
+
+# 同一个客户端和集合名指向刚才写入的集合。
+vector_store = Chroma(
+    client=client,
+    collection_name="native_fruit_demo",
+    embedding_function=embeddings,
+)
+results = vector_store.similarity_search("苹果用英语怎么说？", k=1)
+if results:
+    print(results[0].page_content)
+```
+
+- **`chromadb.PersistentClient`**
+    - **创建实例参数**
+        - `path`：本地持久化目录；相对路径以运行时的当前工作目录为基准，省略时默认为 `./chroma`。
+    - **实例调用方法**
+        - `client.get_or_create_collection(name="native_fruit_demo")`：打开已有集合或创建集合。
+            - 输入参数：`name` 是集合名称。
+            - 返回值：原生集合对象，可用于添加、读取和删除记录。
+- **`GLMEmbeddings`**
+    - **创建实例参数**
+        - `GLMEmbeddings()`：创建嵌入模型；配置和兜底行为见上一节。
+    - **实例调用方法**
+        - `embeddings.embed_documents(texts)`：将字符串列表转换为文档向量。
+            - 输入参数：`texts` 是文本列表。
+            - 返回值：与输入文本顺序对应的向量列表。
+- **Chroma 原生集合 `Collection`**
+    - **实例调用方法**
+        - `collection.add(ids=ids, documents=texts, embeddings=vectors)`：向集合添加记录。
+            - 输入参数：`ids` 是记录 ID 列表；`documents` 是文本列表；`embeddings` 是对应的向量列表，三者按位置一一对应。
+            - 返回值：`None`。ID 在集合内用于标识记录；本例每次生成新 ID，因此重复执行会新增数据。
+- **LangChain `Chroma`**
+    - **创建实例参数**
+        - `client`：已经创建的原生 Chroma 客户端。
+        - `collection_name`：与原生集合相同的名称，使两个接口访问同一个集合。
+        - `embedding_function`：供 LangChain 生成查询向量的嵌入对象，需与写入时使用同一模型。
+    - **实例调用方法**
+        - `vector_store.similarity_search(query, k=1)`：按查询文本搜索集合。
+            - 输入参数：`query` 是查询文本；`k` 是最多返回的文档数。
+            - 返回值：`Document` 列表，可能为空；`page_content` 是文档正文。
+
+本例显式提供 `embeddings`，因此不依赖原生集合自行生成文档向量。两个接口共享同一集合，并非复制了数据。重新打开时需保持持久化目录、集合名和 Embedding 模型一致；如果模型发生切换，应为新模型使用独立集合或重新建立索引。
+
+以上接口按本地 `chromadb 1.5.9` 和 `langchain-chroma 1.1.0` 核对；参考 [Chroma 客户端文档](https://docs.trychroma.com/docs/run-chroma/clients)和 [LangChain Chroma 集成 API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma)。本次未能访问官方页面。
 
 #### 本地持久化数据的内部关系
 
