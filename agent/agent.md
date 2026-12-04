@@ -5189,8 +5189,11 @@ documents = [
 ]
 vector_store = Chroma.from_documents(documents, GLMEmbeddings())
 
-# 限制最多返回两个文档，再用问题调用检索器。
-retriever = vector_store.as_retriever(search_kwargs={"k": 2})
+# 使用 MMR 兼顾相关性与多样性，最多返回两个文档。
+retriever = vector_store.as_retriever(
+    search_type="mmr",
+    search_kwargs={"k": 2, "fetch_k": 4, "lambda_mult": 0.5},
+)
 results = retriever.invoke("猫有哪些感官特点？")
 for document in results:
     print(document.page_content, document.metadata)
@@ -5204,7 +5207,11 @@ for document in results:
         - `documents`：待写入的 `Document` 列表；第二个参数是用于文档和查询向量化的 Embedding 实例。该方法返回 Chroma 向量存储。
 - **`VectorStore.as_retriever()`**
     - **实例调用方法**
-        - `vector_store.as_retriever(search_kwargs={"k": 2})`：从向量存储创建并返回 Retriever。`search_kwargs` 是传给搜索方法的配置；本例的 `k` 限制最多返回两个文档。
+        - `vector_store.as_retriever(search_type="mmr", search_kwargs={...})`：从向量存储创建 Retriever，调用其 `invoke()` 时按指定策略检索。
+            - 输入参数
+                - `search_type`：检索策略。`"similarity"` 按相似度检索，是默认值；`"mmr"` 使用最大边际相关性（MMR），其主要目的是在检索结果中既包含与查询高度相关的内容，又避免结果之间的高度冗余；`"similarity_score_threshold"` 使用相关性分数阈值筛选结果。
+                - `search_kwargs`：传递给所选搜索方法的参数字典。本例中，`k=2` 表示最多返回两个文档，`fetch_k=4` 表示 MMR 最多先取四个候选文档，`lambda_mult=0.5` 控制相关性和多样性的权衡：越接近 1 越侧重相关性，越接近 0 越侧重多样性。
+            - 返回值：`VectorStoreRetriever`，通过 `invoke(query)` 获取文档列表。可用参数和策略的实际支持取决于底层向量存储；候选文档不足时返回数量可能少于 `k`。
 - **`Retriever.invoke()`**
     - **实例调用方法**
         - `retriever.invoke(query)`：执行检索。
@@ -5215,11 +5222,27 @@ for document in results:
 
 以上行为根据项目锁定的 `langchain-core 1.6.1` 及本地安装的实现核对。参考：[VectorStore.as_retriever API](https://reference.langchain.com/python/langchain-core/vectorstores/base/VectorStore/as_retriever)、[BaseRetriever API](https://reference.langchain.com/python/langchain-core/retrievers/BaseRetriever)。本次官方页面不可访问，接口以所用版本文档为准。
 
-### Chroma
+### 常见向量存储与检索方案
+
+#### Chroma、Weaviate、Milvus 与 FAISS 的区别
+
+Chroma、Weaviate 和 Milvus 是向量数据库；FAISS 是向量相似度搜索库。它们都可用于向量检索，但数据管理和部署方式不同。
+
+| 对比项 | Chroma | Weaviate | Milvus | FAISS |
+| --- | --- | --- | --- | --- |
+| 定位 | 向量数据库 | 向量数据库 | 向量数据库 | 向量相似度搜索库 |
+| 常见部署 | 可嵌入本地应用，也支持服务端部署 | 独立服务或云托管服务 | 本地及服务端部署，也可使用 Zilliz Cloud 托管服务 | 通常作为应用内的本地库 |
+| 数据管理 | 管理集合、文档、元数据和向量 | 管理集合、对象、属性和向量 | 管理集合、字段及向量数据 | 侧重向量索引；文档和元数据依赖外围封装管理 |
+| 检索 | 向量相似度搜索、元数据过滤等 | 向量搜索、关键词搜索、混合搜索、属性过滤等 | 向量相似度搜索、标量过滤等 | 提供多种索引类型进行向量相似度搜索 |
+| LangChain 集成 | `langchain-chroma` | `langchain-weaviate` | `langchain-milvus`；下文演示项目现有集成 | `langchain-community` 中的 `FAISS` |
+
+这些方案可接入 LangChain 的向量存储接口，但数据格式、部署和持久化方式不可直接互换。选型时应根据数据规模、查询需求和部署环境验证。
+
+#### Chroma
 
 Chroma 是向量数据库，`langchain_chroma.Chroma` 是 LangChain 对它的集成。持久化适用于需要在程序退出后保留文档和向量的场景：写入时指定目录和集合名，之后使用相同的目录、集合名和 Embedding 模型重新打开。
 
-#### 现有 LangChain Chroma 示例及 API 说明
+##### 现有 LangChain Chroma 示例及 API 说明
 
 下面使用 `langchain-chroma` 和项目的 `GLMEmbeddings`；运行时需能导入项目的 `core` 模块。GLM 需要配置 `GLM_API_KEY` 和 `GLM_BASE_URL`；配置缺失或首次请求失败时，适配器会尝试使用 Hugging Face 模型，可能需要下载模型文件。调用 GLM 服务可能产生费用。后面的 FAISS 示例使用 `langchain-community`、`faiss-cpu`、`langchain-openai` 和 `OPENAI_API_KEY`。
 
@@ -5253,6 +5276,11 @@ reloaded_store = Chroma(
 results = reloaded_store.similarity_search("苹果用英语怎么说？", k=1)
 if results:
     print(results[0].page_content)
+
+# 同时返回文档和距离分数；分数越小，向量越接近。
+scored_results = reloaded_store.similarity_search_with_score("苹果用英语怎么说？", k=1)
+for document, distance in scored_results:
+    print(document.page_content, distance)
 
 # 在 from_documents() 返回的实例上按 ID 查看、更新和删除记录。
 print("更新前：", vector_store._collection.get(ids=["apple"]))
@@ -5290,6 +5318,10 @@ print("删除后记录：", vector_store._collection.get(ids=["banana"]))
         - `reloaded_store.similarity_search(query, k=1)`：按查询文本搜索相关文档。
             - 输入参数：`query` 是查询文本；`k` 是最多返回的文档数量。
             - 返回值：`Document` 列表，可能为空；每项的 `page_content` 是正文，`metadata` 是元数据。
+        - `reloaded_store.similarity_search_with_score(query, k=1)`：搜索相关文档，同时返回每条结果的距离分数。
+            - 输入参数：`query` 是查询文本；`k` 是最多返回的文档数量，省略时默认为 4。
+            - 返回值：`(Document, float)` 元组列表，可能为空；每个元组包含文档和距离分数。距离越小表示向量越接近，该分数不是百分比。
+            - 距离类型由集合配置决定；本地核对的 `chromadb 1.5.9` 新建默认集合使用 `l2`（平方欧氏距离），已有集合可能采用其他配置，不能一概称为余弦距离。
         - `vector_store.update_document(document_id="apple", document=updated_document)`：更新指定 ID 的文档，并重新生成其向量。
             - 输入参数：`document_id` 是目标记录 ID；`document` 是包含新正文和元数据的 `Document`。
             - 返回值：`None`。目标 ID 必须与要更新的文档对应，不能假定相似度搜索结果与原始 ID 顺序一致。
@@ -5308,7 +5340,7 @@ print("删除后记录：", vector_store._collection.get(ids=["banana"]))
 
 `_collection` 是 LangChain 集成的内部属性，可能随版本变化；读取和删除通常优先使用上面的公开接口。本地 Chroma 不需要云端密钥。示例会修改持久化集合，并删除 ID 为 `banana` 的记录，建议在专门的练习集合中运行。未指定固定 ID 时重复写入可能产生重复记录；重新打开已有集合只需调用 `Chroma(...)`。不同模型的向量不可混用：即使 GLM 自动切换到 Hugging Face，也应使用该模型专属的集合或重新建立索引。
 
-#### 两种本地持久化方式
+##### 两种本地持久化方式
 
 本地持久化把集合数据保存到磁盘，程序退出后仍可重新打开。上节通过 LangChain 的 `Chroma` 指定目录；也可以先创建 Chroma 原生的持久化客户端，再将该客户端交给 LangChain。
 
@@ -5382,7 +5414,7 @@ if results:
 
 以上接口按本地 `chromadb 1.5.9` 和 `langchain-chroma 1.1.0` 核对；参考 [Chroma 客户端文档](https://docs.trychroma.com/docs/run-chroma/clients)和 [LangChain Chroma 集成 API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma)。本次未能访问官方页面。
 
-#### 本地持久化数据的内部关系
+##### 本地持久化数据的内部关系
 
 以下关系以项目锁定的 `chromadb 1.5.9` 为例，展示片段如何按用途存储，以及查询如何从命中 ID 找回片段正文。表结构属于 Chroma 内部实现，其他版本可能不同。
 
@@ -5420,7 +5452,9 @@ flowchart LR
 - `segments`：集合的数据段
     - `id`：数据段 ID；当 `scope = VECTOR` 时，对应持久化目录中的 HNSW 索引目录。
     - `type`：数据段的实现类型，例如本地 HNSW 向量段或 SQLite 元数据段。
-    - `scope`：数据段用途，例如 `VECTOR` 或 `METADATA`。
+    - `scope`：数据段用途，常见值包括：
+        - `VECTOR`：向量数据段，用于管理向量索引并执行相似度搜索；本地 HNSW 索引文件位于对应的数据段目录中。
+        - `METADATA`：元数据段，用于管理记录与元数据，包括文档片段正文和供过滤使用的标量元数据。
     - `collection`：所属集合的 ID，对应 `collections.id`。
 - `embeddings`：记录索引
     - `id`：SQLite 内部记录 ID，用于关联元数据。
@@ -5441,7 +5475,122 @@ flowchart LR
 
 以上接口根据本地 `langchain-chroma 1.1.0` 核对；参考 [Chroma 集成 API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma)。本次官方页面未能访问。
 
-### FAISS
+#### Weaviate
+
+Weaviate 是向量数据库，可将对象、属性及其向量保存在集合中，并提供向量、关键词和混合搜索。应用可以连接本地或云端服务；下面演示使用 Weaviate Cloud 和 LangChain 写入文档、执行搜索。
+
+运行前需要可访问的 Weaviate Cloud 实例、具有创建集合和写入权限的 API 密钥，以及 `weaviate-client`、`langchain-weaviate` 和项目依赖。将实例地址和密钥分别配置为 `WCD_DEMO_URL`、`WCD_DEMO_RO_KEY`；变量名中的 `RO` 不代表密钥具有写权限，权限以实例配置为准。Embedding 使用项目的 `GLMEmbeddings`，需要配置 GLM 服务或具备其 Hugging Face 兜底环境。外部服务可能产生费用。
+
+```python
+import os
+
+import weaviate
+from langchain_core.documents import Document
+from langchain_weaviate.vectorstores import WeaviateVectorStore
+from weaviate.classes.init import Auth
+
+from core.embedding import GLMEmbeddings
+
+embeddings = GLMEmbeddings()
+documents = [
+    Document(page_content="苹果的英文是 apple。"),
+    Document(page_content="香蕉的英文是 banana。"),
+]
+
+# 连接云端服务；集合中的写入需要密钥具有相应权限。
+client = weaviate.connect_to_weaviate_cloud(
+    cluster_url=os.environ["WCD_DEMO_URL"],
+    auth_credentials=Auth.api_key(os.environ["WCD_DEMO_RO_KEY"]),
+)
+try:
+    # 使用同一嵌入模型生成文档与查询向量。
+    store = WeaviateVectorStore.from_documents(documents, embeddings, client=client)
+    results = store.similarity_search("苹果用英语怎么说？", k=2)
+    for document in results:
+        print(document.page_content, document.metadata)
+
+    # 查看返回的文档和分数。
+    scored_results = store.similarity_search_with_score("苹果用英语怎么说？", k=2)
+    for document, score in scored_results:
+        print(document.page_content, score)
+finally:
+    client.close()
+```
+
+- **`GLMEmbeddings`**
+    - **创建实例参数**
+        - `GLMEmbeddings()`：创建嵌入模型，配置及兜底行为见前文。
+- **Weaviate 客户端**
+    - **创建实例参数**
+        - `weaviate.connect_to_weaviate_cloud(...)`：连接 Weaviate Cloud 并返回客户端。
+            - `cluster_url`：云端实例地址。
+            - `auth_credentials`：认证信息；`Auth.api_key(...)` 根据 API 密钥创建认证对象。
+    - **实例调用方法**
+        - `client.close()`：关闭客户端连接，无需输入参数；放在 `finally` 中，使连接在检索出错时也能关闭。
+- **`WeaviateVectorStore`**
+    - **创建实例参数**
+        - `WeaviateVectorStore.from_documents(documents, embeddings, client=client)`：生成文档向量、写入 Weaviate，并返回向量存储实例。
+            - `documents`：待写入的 `Document` 列表。
+            - `embeddings`：用于文档和查询向量化的 Embedding 对象。
+            - `client`：已连接的 Weaviate 客户端。
+    - **实例调用方法**
+        - `store.similarity_search(query, k=2)`：检索相关文档。`query` 是查询文本，`k` 是最多返回的数量；返回 `Document` 列表，可能为空。
+        - `store.similarity_search_with_score(query, k=2)`：检索文档及其分数。输入参数同上；返回 `(Document, float)` 元组列表。分数取决于查询方式和服务配置，不应直接当作百分比或与 Chroma 的距离分数比较。
+
+示例调用会写入远程集合，重复运行可能新增记录。Weaviate 支持不同部署及认证方式；本例的云端服务和 Python 客户端的版本兼容性需按实际环境核实。参考 [Weaviate Python 客户端文档](https://docs.weaviate.io/weaviate/client-libraries/python)和 [LangChain Weaviate 集成](https://docs.langchain.com/oss/python/integrations/vectorstores/weaviate)。本环境未安装相关客户端，官方页面本次无法访问，示例尚未连接服务验证。
+
+#### Milvus
+
+Milvus 是用于存储、索引和检索向量数据的数据库，适合需要管理向量集合并执行相似度搜索的场景。它可以自行部署，也可以通过 Zilliz Cloud 使用托管服务。下面结合项目示例，通过 LangChain 的 Zilliz 集成连接服务、写入文档并查询。
+
+运行前需准备可访问的服务、具有集合写入权限的凭据，并配置 `MILVUS_API_URL`、`MILVUS_API_KEY`；还需安装 `pymilvus`、`langchain-community` 和项目所需依赖。`GLMEmbeddings` 的配置及兜底行为见前文。调用远程服务和嵌入模型可能产生费用。
+
+```python
+import os
+
+from langchain_community.vectorstores import Zilliz
+from langchain_core.documents import Document
+from core.embedding import GLMEmbeddings
+
+embeddings = GLMEmbeddings()
+documents = [
+    Document(page_content="苹果的英文是 apple。"),
+    Document(page_content="香蕉的英文是 banana。"),
+]
+
+# 连接服务并写入文档；向量由 embeddings 生成。
+vector_store = Zilliz.from_documents(
+    documents,
+    embeddings,
+    collection_name="glm_collection_2",
+    connection_args={"uri": os.environ["MILVUS_API_URL"], "token": os.environ["MILVUS_API_KEY"]},
+    auto_id=True,
+)
+results = vector_store.similarity_search("苹果用英语怎么说？", k=2)
+for document in results:
+    print(document.page_content, document.metadata)
+```
+
+- **`GLMEmbeddings`**
+    - **创建实例参数**
+        - `GLMEmbeddings()`：创建用于文档和查询的嵌入模型。
+- **`Zilliz`**
+    - **创建实例参数**
+        - `Zilliz.from_documents(documents, embeddings, ...)`：向集合写入文档并返回向量存储实例。
+            - `documents`：待写入的 `Document` 列表；`embeddings`：用于生成向量的 Embedding 对象。
+            - `collection_name`：集合名称；使用已有集合时，向量模型及集合配置需兼容。
+            - `connection_args`：连接参数字典，示例中 `uri` 为服务地址、`token` 为认证凭据。
+            - `auto_id=True`：由服务为记录生成 ID。
+    - **实例调用方法**
+        - `vector_store.similarity_search(query, k=2)`：按查询文本搜索相关文档。
+            - 输入参数：`query` 是查询文本；`k` 是最多返回的数量。
+            - 返回值：`Document` 列表，可能为空；每项的 `page_content` 和 `metadata` 分别是正文和元数据。
+
+示例会向远程集合写入数据，重复运行可能新增记录。模型切换时不应将不同模型的向量混入同一集合，应使用独立集合或重建索引。示例沿用项目现有的 `langchain-community` 集成；该包已提示停止积极维护，具体迁移方式需参考所用版本的文档。
+
+接口签名已按本地安装的 `langchain-community` 核对；当前环境缺少 `pymilvus`，未连接 Milvus 或 Zilliz 服务验证。官方页面本次无法访问；参考 [Milvus 文档](https://milvus.io/docs/overview.md)和 [LangChain Milvus 集成](https://docs.langchain.com/oss/python/integrations/vectorstores/milvus)。
+
+#### FAISS
 
 ```python
 from langchain_community.vectorstores import FAISS
@@ -5472,14 +5621,7 @@ print(results[0].page_content)
 
 FAISS 是用于向量相似度搜索的库；`langchain_community.vectorstores.FAISS` 将它接入 LangChain 的向量存储接口，并在本地索引之外管理对应的文档。使用前需安装 `faiss-cpu`。如果要把检索接入链或 Agent，可调用 `vector_store.as_retriever()` 将向量存储转换为 Retriever。
 
-| 对比项 | Chroma | FAISS |
-| --- | --- | --- |
-| 定位 | 向量数据库 | 向量相似度搜索库；LangChain 集成封装为向量存储 |
-| LangChain 集成 | `langchain_chroma.Chroma` | `langchain_community.vectorstores.FAISS` |
-| 常见用途 | 管理向量集合并执行检索 | 在应用本地建立和查询向量索引 |
-| 创建依赖 | `langchain-chroma` | `langchain-community` 和 `faiss-cpu` |
-
-两者都可通过 LangChain 的向量存储接口执行相似度搜索，并可转换为 Retriever。它们不是同一个产品，也不代表数据格式或持久化方式可以直接互换。示例按本地锁定的 `langchain-chroma 1.1.0`、`langchain-community 0.4.2` 和 `langchain-core 1.6.1` 核对。参考：[Chroma 集成 API](https://reference.langchain.com/python/langchain-chroma/vectorstores/Chroma)、[FAISS 集成 API](https://reference.langchain.com/python/langchain-community/vectorstores/faiss/FAISS)。
+FAISS 示例按本地锁定的 `langchain-community 0.4.2` 和 `langchain-core 1.6.1` 核对。参考：[FAISS 集成 API](https://reference.langchain.com/python/langchain-community/vectorstores/faiss/FAISS)。
 
 ## 案例：从文档到检索问答
 
