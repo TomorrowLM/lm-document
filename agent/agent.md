@@ -5016,7 +5016,117 @@ HNSW（Hierarchical Navigable Small World）通过多层邻近图组织向量。
 
 应用将用户问题、选中的文本片段及必要指令组织为上下文，交给生成模型；输出是自然语言回答，可附带所用资料的来源。如果没有足够相关的资料，应提示资料不足，而不是将无依据的回答当作事实。引用来源有助于核查，但仍需评估生成内容是否正确。
 
-## 网页加载器：`WebBaseLoader`
+## 文档加载器
+
+### 文档加载器概述
+
+文档加载器（Document Loader）从文件、网页或其他数据源读取内容，转换为 LangChain 的 `Document` 对象，供后续切分、索引或检索使用。`Document.page_content` 保存正文，`Document.metadata` 保存来源、页码等信息；具体内容取决于加载器和数据源。
+
+加载器只负责读取和解析，不会自动建立向量库。不同数据源需要不同的加载器和构造参数；下面的示例使用同步的 `load()` 获取 `Document` 列表。大文件可能产生较多文档，实际使用时应考虑内存和处理成本。
+
+### 加载 CSV：`CSVLoader`
+
+CSV 是用分隔符组织表格数据的文本格式。`CSVLoader` 适合把每行记录转为一个 `Document`，例如加载商品清单或问答对。运行前安装 `langchain-community`，并在当前工作目录准备 UTF-8 编码的 `animals.csv`：
+
+```csv
+名称,种类
+狮子,哺乳动物
+大熊猫,哺乳动物
+```
+
+```python
+from langchain_community.document_loaders import CSVLoader
+
+# 默认按 CSV 表头读取字段，每条数据记录生成一个 Document。
+loader = CSVLoader(file_path="animals.csv", encoding="utf-8")
+documents = loader.load()
+for document in documents:
+    print(document.page_content)
+    print(document.metadata)
+```
+
+- **创建实例参数**
+    - `file_path`：CSV 文件路径；相对路径以运行时的当前工作目录为基准。
+    - `encoding`：文件编码；本例使用 `utf-8`。
+    - `csv_args`：传给 Python `csv.DictReader` 的参数字典。例如分号分隔的文件可使用 `csv_args={"delimiter": ";"}`；`quotechar` 可配置引用字符。若指定 `fieldnames`，它们会作为字段名，原文件首行也会被当作数据读取。
+- **实例调用方法**
+    - `loader.load()`：无需输入参数，返回 `Document` 列表；默认每条数据记录一个文档，`page_content` 按字段组织文本，`metadata` 通常包含来源 `source` 和数据行序号 `row`。空文件或格式问题可能影响输出，应根据文件实际内容检查。
+
+### 加载本地 HTML
+
+本地 HTML 加载器读取磁盘上的 HTML 文件并提取文本；它与通过 URL 请求网页的 `WebBaseLoader` 不同。下面两个示例都假设当前工作目录存在 `page.html`。HTML 解析结果受页面结构和解析器影响，不等同于浏览器执行脚本后的页面。
+
+#### `UnstructuredHTMLLoader`
+
+`UnstructuredHTMLLoader` 使用 Unstructured 解析本地 HTML，适用于希望借助其文档解析能力提取内容的场景。运行前需安装 `langchain-community` 和带 HTML 支持的 `unstructured`。
+
+```python
+from langchain_community.document_loaders import UnstructuredHTMLLoader
+
+# single 模式将解析出的内容组织为一个文档。
+loader = UnstructuredHTMLLoader("page.html", mode="single")
+documents = loader.load()
+for document in documents:
+    print(document.page_content)
+    print(document.metadata)
+```
+
+- **创建实例参数**
+    - `file_path`：本地 HTML 文件路径。
+    - `mode`：输出组织方式；本例使用 `"single"`，将提取内容合并为单个文档。不同模式和解析依赖应以实际安装版本为准。
+- **实例调用方法**
+    - `loader.load()`：无需输入参数，返回解析得到的 `Document` 列表；正文位于 `page_content`，来源等信息位于 `metadata`。
+
+#### `BSHTMLLoader`
+
+`BSHTMLLoader` 使用 Beautiful Soup 解析本地 HTML，适合提取 HTML 文本并读取页面标题。运行前安装 `langchain-community` 和 `beautifulsoup4`。
+
+```python
+from langchain_community.document_loaders import BSHTMLLoader
+
+# 读取 UTF-8 HTML，正文和标题分别进入 Document 的正文和元数据。
+loader = BSHTMLLoader("page.html", open_encoding="utf-8", bs_kwargs={"features": "html.parser"})
+documents = loader.load()
+for document in documents:
+    print(document.page_content)
+    print(document.metadata)
+```
+
+- **创建实例参数**
+    - `file_path`：本地 HTML 文件路径。
+    - `open_encoding`：读取文件时使用的编码。
+    - `bs_kwargs`：传给 Beautiful Soup 的参数；本例选择 Python 自带的 `html.parser`，不依赖默认解析器 `lxml`。
+    - `get_text_separator`：提取文本时各文本片段之间使用的分隔字符串，默认是空字符串。
+- **实例调用方法**
+    - `loader.load()`：无需输入参数，返回 `Document` 列表；`page_content` 是提取的文本，`metadata` 可包含文件来源及 HTML 标题。
+
+### 加载 PDF：`PyPDFLoader`
+
+`PyPDFLoader` 适合读取 PDF 中可提取的文本，并将页面信息保留在元数据中。运行前安装 `langchain-community` 和 `pypdf`，并在当前工作目录准备 `example.pdf`。
+
+```python
+from langchain_community.document_loaders import PyPDFLoader
+
+# page 模式按页生成 Document，方便追溯文本所在页面。
+loader = PyPDFLoader("example.pdf", mode="page")
+pages = loader.load()
+for page in pages:
+    print(page.page_content[:200])
+    print(page.metadata)
+```
+
+- **创建实例参数**
+    - `file_path`：PDF 文件路径。
+    - `mode`：`"page"` 按页输出；`"single"` 将文本合并为一个文档。本例显式使用 `"page"`。
+    - `password`：加密 PDF 的密码；未加密文件可省略。
+- **实例调用方法**
+    - `loader.load()`：无需输入参数，返回 `Document` 列表；按页模式下每个文档的 `page_content` 是该页提取的文本，`metadata` 通常包含 `source` 和从 0 开始的 `page`。
+
+扫描件可能主要包含图像，普通文本提取可能为空或不完整；此类文件需要另行选择支持 OCR 的方案。页面布局、表格等也可能影响提取顺序和质量。加载后若需切分，可再显式使用文本切分器。
+
+以上加载器参数按本地安装的 `langchain-community 0.4.2` 核对；该包已提示停止积极维护，使用其他版本时请查阅对应文档。参考 [CSVLoader](https://reference.langchain.com/python/langchain-community/document_loaders/csv_loader/CSVLoader)、[BSHTMLLoader](https://reference.langchain.com/python/langchain-community/document_loaders/html_bs/BSHTMLLoader)、[UnstructuredHTMLLoader](https://reference.langchain.com/python/langchain-community/document_loaders/html/UnstructuredHTMLLoader) 和 [PyPDFLoader](https://reference.langchain.com/python/langchain-community/document_loaders/pdf/PyPDFLoader)。
+
+### 加载网页：`WebBaseLoader`
 
 `WebBaseLoader` 是 `langchain-community` 提供的网页文档加载器。它请求网页并解析 HTML，将网页内容转换为 LangChain 的 `Document` 对象，供文本切分和后续索引使用。它只负责加载与解析网页，不会自动创建向量库或执行检索。
 
