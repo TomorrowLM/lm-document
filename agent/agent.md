@@ -5032,6 +5032,120 @@ for doc in docs:
 
 本地示例按 `langchain-community 0.4.2` 的 `WebBaseLoader` 实现核对。参考：[WebBaseLoader API](https://reference.langchain.com/python/langchain-community/document_loaders/web_base/WebBaseLoader)。
 
+## 文本切分器
+
+### 文本切分的作用
+
+文本切分器将较长文本拆成较小的片段，便于后续生成向量和检索。切分过大可能包含无关信息，过小可能丢失上下文；保留适当重叠有助于保留边界附近的信息，但不能保证语义完整。加载器负责读取资料，切分器处理读取后的文本或 `Document`，两者职责不同。
+
+### 递归字符切分：`RecursiveCharacterTextSplitter`
+
+递归字符切分按分隔符优先级尝试拆分文本，再将较短的片段合并成文本块。适用于先按段落、换行等结构尽量保留上下文的通用文本。运行前安装 `langchain-text-splitters`。
+
+#### 创建与调用
+
+```python
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
+docs = [Document(page_content="猫具有灵敏的听觉和嗅觉。", metadata={"source": "猫资料"})]
+chunks = splitter.split_documents(docs)  # 切分 Document 并保留元数据
+texts = splitter.split_text("第一段文本。第二段文本。")  # 直接切分字符串
+created = splitter.create_documents(["一段原始文本"], metadatas=[{"source": "示例"}])
+print(chunks, texts, created)
+```
+
+- **创建实例参数**
+    - `chunk_size`：文本块的目标最大长度；本例设为 `500`，默认 `4000`。长度由 `length_function` 衡量，并非一律等于 Token 数。
+    - `chunk_overlap`：相邻文本块期望保留的重叠长度；本例设为 `50`，默认 `200`。实际重叠会受分隔和合并边界影响，不保证每两个块都恰好重叠该长度；该值不能为负，也不能大于 `chunk_size`。
+
+        例如，原文有 300 个字符，设置 `chunk_size=100`、`chunk_overlap=20`。假设每次都按字符达到最大长度和目标重叠量，可以得到：
+
+        | 文本块 | 原文区间 | 块长度 | 与前一块的重叠区间 |
+        | --- | --- | ---: | --- |
+        | 1 | `[0, 100)` | 100 | 无 |
+        | 2 | `[80, 180)` | 100 | `[80, 100)`，20 个字符 |
+        | 3 | `[160, 260)` | 100 | `[160, 180)`，20 个字符 |
+        | 4 | `[240, 300)` | 60 | `[240, 260)`，20 个字符 |
+
+        区间为**左闭右开**，如 `[0, 100)` 包含位置 0 到 99 的字符。这里每次向前移动 `100 - 20 = 80` 个字符；重叠部分包含在块长度内。实际切分受分隔符和合并边界影响，长度及重叠量可能不同，甚至可能没有重叠。
+    - `separators`：按优先顺序尝试的分隔符列表，默认是 `["\n\n", "\n", " ", ""]`，依次尝试段落、换行、空格和逐字符切分。可根据文本语言和结构自定义。
+    - `keep_separator`：是否保留分隔符；此切分器默认 `True`，将其保留在切分片段开头；也可使用 `"start"`、`"end"` 或 `False` 控制位置或不保留。
+    - `is_separator_regex`：是否将分隔符解释为正则表达式，默认 `False`，即按普通字符串处理。
+    - `length_function`：衡量文本长度的函数，默认 `len`，因此本例按 Python 字符串长度计算；如需按 Token 计数，可提供适用于模型的长度函数。
+    - `add_start_index`：是否将文本块在原文中的起始位置写入 `metadata["start_index"]`，默认 `False`。
+    - `strip_whitespace`：是否去掉文本块首尾空白，默认 `True`。
+- **实例调用方法**
+    - `splitter.split_documents(docs)`：切分已有文档。
+        - 输入参数：`docs` 是 `Document` 可迭代对象，每项的 `page_content` 是待切分文本，`metadata` 可包含来源信息。
+        - 返回值：新的 `Document` 列表；每项正文是一个文本块，并继承原文档元数据。示例文本较短，可能不会被进一步拆分。
+    - `splitter.split_text(text)`：直接切分字符串；`text` 是待切分文本，返回字符串列表，不包含 `Document` 元数据。
+    - `splitter.create_documents(texts, metadatas=None)`：接收字符串列表 `texts`，可传入与文本一一对应的元数据字典列表 `metadatas`，返回切分后的 `Document` 列表。
+
+以上默认值按本地 `langchain-text-splitters 1.1.2` 核对；不同版本可能有所变化。
+
+#### 切分长度和重叠示例
+
+上面的参数说明通过 300 字符示例展示了最大块长度和目标重叠的关系；该表是满足所述假设时的理想区间，实际切分结果由文本和分隔符共同决定。
+
+#### 中文文本的分隔符
+
+中文通常不以空格分词。默认分隔符在段落和换行不足时可能将句子或词语切开；可按内容加入句号和逗号，尽量保留句子边界，但这不能保证语义始终完整。
+
+```python
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+splitter = RecursiveCharacterTextSplitter(
+    separators=["\n\n", "\n", "。", "！", "？", "，", "、", "",],
+    chunk_size=100,
+    chunk_overlap=20,
+)
+chunks = splitter.split_text("猫具有灵敏的听觉。它们也有敏锐的嗅觉。")
+print(chunks)
+```
+
+### 语义切分：`SemanticChunker`
+
+#### 基本思路
+
+语义切分先将文本划分为句子或片段，再使用 Embedding 比较相邻内容的语义差异，在差异较大的位置选择断点。它关注主题变化；与按固定长度或标点切分相比，需要额外生成向量，通常增加时间和调用成本，切分结果也会受到模型和阈值影响。
+
+#### 创建与调用
+
+以下示例根据参考资料和项目示例整理，需要安装与当前 LangChain 版本兼容的 `langchain-experimental` 和项目依赖，并配置 GLM 或 Hugging Face 兜底环境。语义切分可能调用嵌入服务；本机未安装 `langchain-experimental`，示例的版本兼容性及运行结果待实际环境验证。
+
+```python
+from langchain_experimental.text_splitter import SemanticChunker
+from core.embedding import GLMEmbeddings
+
+embeddings = GLMEmbeddings()
+splitter = SemanticChunker(
+    embeddings,
+    breakpoint_threshold_type="percentile",
+    breakpoint_threshold_amount=90,
+)
+text = "Cats have sensitive hearing. Cats also use their sense of smell. Apples are fruit. Bananas are fruit."
+documents = splitter.create_documents([text])
+for document in documents:
+    print(document.page_content)
+```
+
+- **`GLMEmbeddings`**
+    - **创建实例参数**
+        - `GLMEmbeddings()`：创建用于计算语义差异的嵌入模型；配置与兜底说明见后文“向量与 Embedding”。
+- **`SemanticChunker`**
+    - **创建实例参数**
+        - `embeddings`：用于生成文本向量的 Embedding 对象。
+        - `breakpoint_threshold_type="percentile"`：选择基于差异分布的百分位方式确定断点。
+        - `breakpoint_threshold_amount=90`：本例选取第 90 百分位作为阈值参数，具体行为以安装版本为准。
+    - **实例调用方法**
+        - `splitter.create_documents([text])`：输入字符串列表，返回切分后的 `Document` 列表；`page_content` 为每个片段的正文。
+
+#### 断点阈值
+
+百分位方式先计算相邻片段的语义差异，再根据差异分布选择阈值；大于阈值的位置可作为切分点。百分位是对当前文本差异分布的相对选择，不代表“语义相似度为 90%”。阈值不是质量保证，应结合实际文本和检索效果评估。实验性组件的参数、默认值和实现可能随版本变化；参考 [SemanticChunker 集成文档](https://python.langchain.com/docs/how_to/semantic-chunker/)（本次未能访问）。
+
 ## 向量检索
 
 向量检索将查询和待搜索内容表示为向量，再按选定的度量方式查找接近的内容；向量接近不保证内容一定相关或正确。
@@ -5843,11 +5957,8 @@ for document in results:
 
 切分器接收上一步的 `docs`，返回供向量存储使用的 `chunks`。本例中的文本很短，主要用于展示流程。
 
-- **文本切分：`RecursiveCharacterTextSplitter`**
-    - **创建实例参数**
-        - `chunk_size=500`：文本块的目标长度；`chunk_overlap=50`：相邻块期望保留的重叠长度。本例文本较短，可能不会再被拆分。
-    - **实例调用方法**
-        - `text_splitter.split_documents(docs)` 接收 `Document` 列表，返回切分后的文档块列表。
+切分参数和更多用法见前文“文本切分器”；本案例使用 `split_documents(docs)` 得到 `chunks`。
+
 #### 3. 向量化并存储文档
 
 将 `chunks` 和 `GLMEmbeddings` 实例交给 `Chroma.from_documents()`，得到后续检索使用的 `vector_store`。Embedding 配置及兜底行为见前文“Embedding API 使用”，Chroma 的创建参数见前文“Chroma”。
