@@ -5289,6 +5289,226 @@ for doc in docs:
 
 本地示例按 `langchain-community 0.4.2` 的 `WebBaseLoader` 实现核对。参考：[WebBaseLoader API](https://reference.langchain.com/python/langchain-community/document_loaders/web_base/WebBaseLoader)。
 
+### 自定义文档加载器
+
+#### 为什么需要自定义加载器
+
+现有加载器无法满足数据来源或解析规则时，可以自定义加载器。例如，某个文本文件的一行代表一条独立记录，希望把每一行分别变成一个 `Document`，并保留文件名和行号。
+
+加载器负责从数据来源读取并组织内容；生成的 `Document.page_content` 保存文本，`metadata` 保存来源等附加信息。它不会自动建立向量库。
+
+#### 标准文档加载器：BaseLoader
+
+`BaseLoader` 为自定义加载器提供统一接口：构造实例时传入加载所需的配置，实现 `lazy_load()` 逐项生成 `Document`。
+
+##### 加载接口：同步、异步与惰性加载
+
+| 方法 | 使用方式 | 结果 |
+| --- | --- | --- |
+| `lazy_load()` | 同步，按需遍历 | 逐项产生 `Document` 的迭代器 |
+| `load()` | 同步，收集全部结果 | `Document` 列表 |
+| `alazy_load()` | 异步，使用 `async for` | 逐项产生 `Document` 的异步迭代器 |
+| `aload()` | 异步，使用 `await` | `Document` 列表 |
+
+惰性加载指按需产生结果；是否能降低整体内存占用还取决于加载器及调用方。当前核对的版本默认通过线程运行同步迭代来实现 `alazy_load()`，需要原生异步 I/O 时可以自行重写。
+
+##### 示例：逐行加载文本
+
+下面继承 `BaseLoader` 并实现 `lazy_load()`：每读取一行，就生成一个 `Document`。运行前安装 `langchain-core`；示例自行创建临时文件，无需准备数据或访问网络。
+
+```python
+import asyncio
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+from langchain_core.document_loaders import BaseLoader
+from langchain_core.documents import Document
+
+
+class LineLoader(BaseLoader):
+    def __init__(self, file_path: str) -> None:
+        self.file_path = file_path
+
+    def lazy_load(self) -> Iterator[Document]:
+        with open(self.file_path, encoding="utf-8") as file:
+            for line_number, line in enumerate(file, start=1):
+                # 每一行生成一个文档，并记录来源和行号。
+                yield Document(
+                    page_content=line.rstrip("\n"),
+                    metadata={"source": self.file_path, "line_number": line_number},
+                )
+
+
+async def show_async(loader: LineLoader) -> None:
+    async for document in loader.alazy_load():
+        print(document.page_content)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "animals.txt"
+    path.write_text("猫喜欢安静\n狗喜欢散步\n", encoding="utf-8")
+    loader = LineLoader(str(path))
+
+    for doc in loader.lazy_load():
+        print(doc.page_content, doc.metadata)
+    print("完整列表：", loader.load())
+    asyncio.run(show_async(loader))
+```
+
+- **创建实例参数**
+    - `file_path`：UTF-8 文本文件路径；相对路径以运行时当前工作目录为基准。本例把路径保存在实例中，加载方法不再接收路径。
+- **实例调用方法**
+    - `loader.lazy_load()`：无需输入参数，返回 `Document` 迭代器；遍历时逐行读取并生成文档。
+    - `loader.load()`：无需输入参数，返回完整的 `Document` 列表。本地核对的版本会收集 `lazy_load()` 的结果。
+    - `loader.alazy_load()`：无需输入参数，返回异步迭代器，通过 `async for` 接收文档。示例没有重写该方法；当前版本默认把同步迭代交给线程执行，并非原生异步文件读取。
+    - `await loader.aload()`：在异步函数中等待加载完成，返回完整文档列表。
+- **实例属性**
+    - `loader.file_path`：本例自定义加载器保存的文件路径。
+
+`asyncio.run()` 用于普通脚本；已有事件循环的环境中应直接 `await show_async(loader)`。如果数据来源提供真正的异步客户端，可以按需重写 `alazy_load()`；异步不意味着整个文档列表不会占用内存。
+
+#### 文档解析器：BaseBlobParser
+
+##### 为什么要分离加载与解析
+
+数据可能来自不同位置，但使用相同的格式。把获取数据和解析数据分开后，同一解析器就可以处理来自文件或内存的同类内容。
+
+##### Blob：表示待解析的数据
+
+`Blob` 表示文件或内存中的原始数据，`BaseBlobParser` 定义将一个 `Blob` 转换为一个或多个 `Document` 的解析逻辑。加载器负责提供 Blob，解析器负责理解其中的内容。
+
+##### 示例：将 Blob 解析为 Document
+
+下面用同一个解析器处理内存文本和本地文件。解析器按 UTF-8 将字节解码为字符串，再写入 `page_content`；示例使用临时文件，无需准备数据。
+
+```python
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+from langchain_core.document_loaders import BaseBlobParser, Blob
+from langchain_core.documents import Document
+
+
+class LineParser(BaseBlobParser):
+    def lazy_parse(self, blob: Blob) -> Iterator[Document]:
+        # 按行读取字节并解码，Document 的正文使用字符串。
+        with blob.as_bytes_io() as data:
+            for line_number, line in enumerate(data, start=1):
+                yield Document(
+                    page_content=line.decode("utf-8").rstrip("\r\n"),
+                    metadata={"source": blob.source, "line_number": line_number},
+                )
+
+
+parser = LineParser()
+memory_blob = Blob(data="猫喜欢安静\n".encode("utf-8"))
+print("内存：", parser.parse(memory_blob))
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "animals.txt"
+    path.write_text("猫喜欢安静\n狗喜欢散步\n", encoding="utf-8")
+
+    file_blob = Blob.from_path(str(path))
+    print("单个文件：", list(parser.lazy_parse(file_blob)))
+```
+
+- **`Blob`**
+    - **创建实例参数**
+        - `Blob(data=...)`：接收内存中的数据；本例传入 UTF-8 编码的字节。
+        - `Blob.from_path(path)`：从文件路径创建 Blob；它表示文件来源，不要求此时就读取整个文件。
+    - **实例调用方法**
+        - `blob.as_bytes_io()`：返回可用于 `with` 的二进制读取上下文；本例读取每行字节，再使用 UTF-8 解码。
+    - **实例属性**
+        - `blob.source`：来源标识；文件 Blob 通常提供路径，内存数据未提供来源时可以是 `None`。
+- **`LineParser`**
+    - **创建实例参数**
+        - `LineParser()`：本例无自定义构造参数；继承 `BaseBlobParser` 并实现 `lazy_parse(blob)`。
+    - **实例调用方法**
+        - `parser.lazy_parse(blob)`：接收一个 Blob，返回逐项产生 `Document` 的迭代器。
+        - `parser.parse(blob)`：接收一个 Blob，返回完整的 `Document` 列表。
+
+#### 批量加载与通用加载器
+
+##### FileSystemBlobLoader：批量获取 Blob
+
+`FileSystemBlobLoader` 在文件系统中查找匹配文件，提供 Blob；它本身不负责把内容解析成 `Document`。调用 `yield_blobs()` 可以逐个取得匹配的 Blob，再由调用方交给解析器。
+
+##### GenericLoader：组合加载器和解析器
+
+`GenericLoader` 将 Blob 加载器和解析器组合起来，调用加载方法时先获取 Blob，再交给解析器。通过 `from_filesystem()` 可以指定目录、匹配模式和解析器；还可以在子类中重写 `get_parser()` 来指定默认解析器。
+
+##### 示例：批量加载并解析文件
+
+下面的独立示例创建两个 UTF-8 文本文件，用同一个解析器分别演示手动批量加载和通用加载器。需要安装 `langchain-core` 和 `langchain-community`；临时文件在程序结束时自动清理。
+
+```python
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+from langchain_community.document_loaders.blob_loaders import FileSystemBlobLoader
+from langchain_community.document_loaders.generic import GenericLoader
+from langchain_core.document_loaders import BaseBlobParser, Blob
+from langchain_core.documents import Document
+
+
+class LineParser(BaseBlobParser):
+    def lazy_parse(self, blob: Blob) -> Iterator[Document]:
+        with blob.as_bytes_io() as data:
+            for line_number, line in enumerate(data, start=1):
+                # 文本文件按 UTF-8 解码，保留文件来源和行号。
+                yield Document(
+                    page_content=line.decode("utf-8").rstrip("\r\n"),
+                    metadata={"source": blob.source, "line_number": line_number},
+                )
+
+
+with tempfile.TemporaryDirectory() as directory:
+    folder = Path(directory)
+    (folder / "cat.txt").write_text("猫喜欢安静\n", encoding="utf-8")
+    (folder / "dog.txt").write_text("狗喜欢散步\n", encoding="utf-8")
+    parser = LineParser()
+
+    # 方式一：逐个获取 Blob，再交给解析器。
+    blobs = FileSystemBlobLoader(path=directory, glob="*.txt")
+    manual_docs = [doc for blob in blobs.yield_blobs()
+                   for doc in parser.lazy_parse(blob)]
+
+    # 方式二：由通用加载器组合文件查找和解析。
+    loader = GenericLoader.from_filesystem(
+        path=directory, glob="*.txt", parser=parser
+    )
+    generic_docs = list(loader.lazy_load())
+
+    for label, docs in (("手动组合", manual_docs), ("通用加载器", generic_docs)):
+        print(label)
+        # 文件系统遍历顺序不固定，展示时按来源名称排序。
+        for doc in sorted(docs, key=lambda item: item.metadata["source"]):
+            print(Path(doc.metadata["source"]).name, doc.page_content)
+```
+
+两种方式分别输出两条记录：`cat.txt 猫喜欢安静` 和 `dog.txt 狗喜欢散步`。这个例子使用 `list()` 收集结果，是为了比较两种方式；处理大量文件时可以直接遍历 `yield_blobs()` 或 `lazy_load()`，避免在示例层面一次保存全部结果。
+
+- **`FileSystemBlobLoader`**
+    - **创建实例参数**
+        - `path`：文件或目录路径；`glob`：目录下的匹配模式，例如 `"*.txt"`。
+    - **实例调用方法**
+        - `blobs.yield_blobs()`：无需输入参数，返回逐项产生 Blob 的迭代器；调用者可以自行决定如何解析每个 Blob。
+- **`GenericLoader.from_filesystem()`**
+    - **调用参数与返回值**
+        - `path`：文件或目录路径；`glob`：目录下的文件匹配模式；`parser`：负责转换 Blob 的解析器实例。
+        - 返回 `GenericLoader` 实例。`loader.load()` 返回完整文档列表；`loader.lazy_load()` 返回逐项生成文档的迭代器。
+#### 使用限制与注意事项
+
+- **编码与来源**：解析前确认文件编码；文件或目录不存在、内容不是 UTF-8 时，本例会抛出相应异常。`metadata` 需要按实际数据来源设计，内存数据可能没有文件路径。
+- **内存**：`load()`、`aload()` 和 `parse()` 会收集全部结果；逐项消费 `lazy_load()` 或 `lazy_parse()` 通常更适合大数据，但内存占用仍取决于具体解析器和消费方式。
+- **依赖与版本**：`GenericLoader` 和 `FileSystemBlobLoader` 属于 `langchain-community`；该包的维护状态见其官方公告。`show_progress=True` 需要额外的进度条依赖；上述示例未启用它。
+- **示例差异**：学习代码中的解析器用 `as_bytes_io()` 读取到的是字节；此处显式解码，确保 `Document.page_content` 是文本。行号从 1 开始，而逐行加载学习代码从 0 开始。
+
+以上依据本地安装的 `langchain-core 1.6.1` 与 `langchain-community 0.4.2` 实现核对；官方页面本次无法访问。参考：[BaseLoader](https://reference.langchain.com/python/langchain-core/document_loaders/base/BaseLoader)、[BaseBlobParser](https://reference.langchain.com/python/langchain-core/document_loaders/base/BaseBlobParser)、[GenericLoader](https://reference.langchain.com/python/langchain-community/document_loaders/generic/GenericLoader)。
+
 ## 文本切分器
 
 ### 文本切分的作用
@@ -6749,6 +6969,188 @@ docker exec langchain-redis redis-cli -n 0 LRANGE message_store:abc123 0 -1
 ```
 
 直接查看 Redis 列表时，新消息在前；通过 `history.messages` 读取时，消息按时间顺序返回。
+
+### 案例：结合文档检索与对话历史
+
+#### 目标与流程
+
+多轮问答中，用户可能先问“什么是任务分解？”，再问“它有什么好处？”第二个问题里的“它”依赖前文；如果只把当前问题交给检索器，检索器可能无法判断用户指什么。
+
+本案例将两类信息用于不同目的：**对话历史**帮助理解上下文，**检索文档**为回答提供参考资料。一次调用的流程如下：
+
+1. 根据 `session_id` 读取当前会话的历史消息。
+2. 有历史时，将历史和当前问题交给模型，尝试改写为独立的检索问题；没有历史时，直接使用当前问题检索。
+3. 检索器返回相关 `Document`，交给回答链作为 `context`。
+4. 回答链把资料、对话历史和当前问题组织为提示消息，调用模型生成回答。
+5. 调用成功后，将本轮用户输入和回答写入该会话历史，供下一轮使用。
+
+```mermaid
+flowchart TD
+    A[用户输入当前问题和 session_id] --> B[读取对应会话的历史]
+    B --> C{历史是否为空？}
+    C -->|为空| D[使用当前问题检索]
+    C -->|不为空| E[结合历史改写为独立问题]
+    E --> F[使用改写后的问题检索]
+    D --> G[检索器返回相关文档]
+    F --> G
+    G --> H[组织回答提示词]
+    B -->|对话历史| H
+    A -->|当前原始问题| H
+    H -->|文档、历史和问题| I[模型生成回答]
+    I --> K[成功后保存本轮输入和回答]
+    K --> L[更新对应会话的历史]
+    K --> J[返回回答]
+```
+
+#### 读取会话历史
+
+`RunnableWithMessageHistory` 包装检索问答链：调用时使用 `session_id` 找到历史对象，将历史放入 `chat_history`。同一 `session_id` 可继续使用同一份历史，不同 ID 对应不同历史。本例的字典只存在于进程内，程序退出后不会保留；它也不提供身份验证。
+
+#### 改写问题并检索文档
+
+普通检索器通常只接收一个查询字符串并返回文档列表。要处理“它有什么好处？”这样的追问，可以在检索器前增加**历史感知检索链**：先用历史补全问题，再把改写后的字符串交给原有检索器。历史由外层会话管理器注入；普通检索器本身不需要保存或直接接收聊天历史。
+
+下面的关键代码来自后面的完整示例；单独运行前，需要先导入相关 API，并创建 `model`、`retriever`、`answer_chain` 和 `get_history`：
+
+```python
+# 给改写提示词预留历史消息和当前问题的位置。
+rewrite_prompt = ChatPromptTemplate.from_messages([
+    ("system", "改写问题：根据历史，将用户的问题改写为独立问题，不要回答。"),
+    MessagesPlaceholder("chat_history"),
+    ("human", "{input}"),
+])
+
+# 包装现有检索器；该链仍返回 Document 列表。
+history_retriever = create_history_aware_retriever(
+    model, retriever, rewrite_prompt
+)
+
+# 组合检索与回答，再为整条链接入会话历史。
+rag_chain = create_retrieval_chain(history_retriever, answer_chain)
+conversation = RunnableWithMessageHistory(
+    rag_chain, get_history,
+    input_messages_key="input",
+    history_messages_key="chat_history",
+    output_messages_key="answer",
+)
+```
+
+一次调用中，各部分的职责是：
+
+1. `conversation.invoke({"input": question}, config=config)` 使用配置中的 `session_id` 调用 `get_history`，将找到的历史消息注入 `chat_history`。
+2. 历史感知检索链接收当前问题和历史。历史为空时直接把 `input` 交给检索器；有历史时，先用 `rewrite_prompt` 和模型生成一个查询字符串，再交给检索器。
+3. 检索器返回 `Document` 列表；RAG 链将它们作为 `context` 传给回答链，回答提示词仍可使用原始问题和同一份历史。
+4. 调用成功后，历史包装器将本轮输入和 `answer` 写回当前会话，供下次调用使用。
+
+例如，历史是“什么是任务分解？”，本轮输入是“它有什么好处？”；改写模型**可能**生成“任务分解有什么好处？”，检索器实际收到的是这一字符串。改写并非必定准确；后面的离线示例使用固定模拟回复，只用于观察输入输出。
+
+#### 组织回答提示词
+
+| 信息 | 如何进入提示词 | 用途 |
+| --- | --- | --- |
+| 对话历史 | 两个模板分别通过 `MessagesPlaceholder("chat_history")` 接收同一会话的历史消息 | 检索前帮助改写追问；回答时帮助理解上下文 |
+| 检索文档 | 回答链将 `Document` 格式化后填入 `{context}` | 为回答提供参考内容 |
+| 当前问题 | 通过 `{input}` 填入用户消息 | 提供本轮要处理的问题 |
+
+两个历史占位符属于两个不同的提示模板，不代表保存了两套独立历史。改写后的问题用于检索；本案例的回答提示词中 `{input}` 仍是用户的原始问题。
+
+#### 保存本轮对话
+
+回答成功生成后，历史包装器将本轮用户输入和结果中的 `answer` 写回当前会话；下次使用同一 `session_id` 时可以读取这些消息。历史和回答存储在何处取决于 `get_history` 返回的历史对象，本例使用进程内存。
+
+#### 完整示例
+
+下面使用内存文档、模拟检索器和固定回复的模拟模型，观察信息如何流转；不调用外部网页或模型，也不能用它评估真实检索或模型效果。运行前需安装 `langchain-core`、`langchain-classic`。本例只使用可信的固定数据；运行 `RunnableWithMessageHistory` 前请先阅读本节后面的版本和安全注意事项。
+
+```python
+from langchain_classic.chains import create_history_aware_retriever, create_retrieval_chain
+from langchain_classic.chains.combine_documents import create_stuff_documents_chain
+from langchain_core.chat_history import InMemoryChatMessageHistory
+from langchain_core.documents import Document
+from langchain_core.messages import AIMessage
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables import RunnableLambda
+from langchain_core.runnables.history import RunnableWithMessageHistory
+
+
+def simulate_model(prompt_value):
+    messages = prompt_value.to_messages()
+    system_text = messages[0].content
+    print("\n模型收到的消息：")
+    for message in messages:
+        print(f"  {message.type}: {message.content}")
+    if "改写问题" in system_text:
+        return AIMessage(content="任务分解有什么好处？")
+    return AIMessage(content="任务分解有助于把复杂问题拆成较小步骤。")
+
+
+def search_documents(query):
+    print(f"检索查询：{query}")
+    return [Document(page_content="任务分解：将复杂任务拆成较小、可处理的步骤。", metadata={"source": "学习资料"})]
+
+
+model = RunnableLambda(simulate_model)
+retriever = RunnableLambda(search_documents)
+rewrite_prompt = ChatPromptTemplate.from_messages([
+    ("system", "改写问题：根据历史，将用户的问题改写为独立问题，不要回答。"),
+    MessagesPlaceholder("chat_history"),
+    ("human", "{input}"),
+])
+answer_prompt = ChatPromptTemplate.from_messages([
+    ("system", "根据以下资料回答：\n{context}"),
+    MessagesPlaceholder("chat_history"),
+    ("human", "{input}"),
+])
+history_retriever = create_history_aware_retriever(model, retriever, rewrite_prompt)
+answer_chain = create_stuff_documents_chain(model, answer_prompt)
+rag_chain = create_retrieval_chain(history_retriever, answer_chain)
+
+store = {}
+def get_history(session_id):
+    if session_id not in store:
+        store[session_id] = InMemoryChatMessageHistory()
+    return store[session_id]
+
+conversation = RunnableWithMessageHistory(
+    rag_chain, get_history,
+    input_messages_key="input",
+    history_messages_key="chat_history",
+    output_messages_key="answer",
+)
+config = {"configurable": {"session_id": "demo"}}
+for question in ("什么是任务分解？", "它有什么好处？"):
+    result = conversation.invoke({"input": question}, config=config)
+    print("回答：", result["answer"])
+    print("检索文档数：", len(result["context"]))
+print("保存的消息数：", len(store["demo"].messages))
+```
+
+- **`ChatPromptTemplate` 与 `MessagesPlaceholder`**
+    - **创建实例参数**
+        - `ChatPromptTemplate.from_messages(...)` 接收消息模板列表；`MessagesPlaceholder("chat_history")` 为历史消息预留位置。
+    - **实例调用方法**
+        - 模板在链调用时根据 `input`、`chat_history` 等键生成提示消息；回答模板还接收格式化后的 `context`。
+- **`create_history_aware_retriever(model, retriever, rewrite_prompt)`**
+    - 接收改写问题的模型、检索器和改写提示模板，返回可调用链。输入为包含 `input` 及可选 `chat_history` 的字典，输出为 `Document` 列表；历史为空时直接用 `input` 检索。
+- **`create_stuff_documents_chain(model, answer_prompt)` 与 `create_retrieval_chain(...)`**
+    - 前者将文档填入提示词的 `context`，并调用回答模型；后者组合检索链与回答链，返回的字典包含 `context` 文档列表和 `answer`。示例使用模拟模型，返回固定答案。
+- **`RunnableWithMessageHistory`**
+    - **创建实例参数**
+        - `rag_chain`：被包装的问答链；`get_history`：根据会话 ID 获取历史对象的函数。
+        - `input_messages_key="input"`：当前输入所在的键；`history_messages_key="chat_history"`：注入历史的键；`output_messages_key="answer"`：字典结果中需要保存为回复的键。
+    - **实例调用方法**
+        - `conversation.invoke({"input": question}, config=config)`：接收问题和包含 `session_id` 的配置，返回问答链的结果字典；`result["answer"]` 是回答，`result["context"]` 是检索到的文档列表。
+
+运行时，第一轮没有历史，直接打印原问题作为检索查询；第二轮先打印含历史的改写提示，再打印模拟的独立查询。回答提示中可以同时看到历史消息和资料正文。两轮结束后 `demo` 会话中有四条消息：两条用户消息和两条回答。
+
+#### 使用边界
+
+- 本例的模拟检索器总是返回固定文档，模拟模型也返回固定文本；它们只用于观察数据流。真实系统需要验证检索质量、问题改写效果和回答是否有资料依据。
+- 历史为空时不执行问题改写；改写模型和回答模型在有历史的调用中可能各执行一次，真实服务的延迟和费用应分别考虑。
+- 原学习代码直接使用网页加载、向量库和旧版链式导入；本例采用本地数据和 `langchain_classic`，不是对原文件的逐行复现。`RunnableWithMessageHistory` 的弃用、安全及会话隔离限制见下方“运行与注意事项”。
+
+接口和示例按本地 `langchain-core 1.6.1`、`langchain-classic 1.0.8` 核对；本次官方 API 页面无法访问。参考：[历史感知检索链](https://reference.langchain.com/python/langchain-classic/chains/history_aware_retriever/create_history_aware_retriever)、[检索链](https://reference.langchain.com/python/langchain-classic/chains/retrieval/create_retrieval_chain)、[RunnableWithMessageHistory](https://reference.langchain.com/python/langchain-core/runnables/history/RunnableWithMessageHistory)。
+
 
 ### 运行与注意事项
 
