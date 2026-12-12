@@ -1352,220 +1352,314 @@ Python 的内存管理由引用计数和循环垃圾回收协同完成：引用�
 
 ## 异步与事件循环
 
-本节使用 Python 3.11 的 `asyncio` 介绍异步编程，并以 SSE 说明流式数据如何发送给客户端。
+本节以 Python 3.11 的 `asyncio` 为例，从等待操作开始，介绍协程、并发任务和异步迭代，最后用 SSE 展示数据如何逐段发送到网页。
 
-### 1. 为什么需要异步
+### 1. 认识异步
 
-程序访问网络、等待数据库或读取文件时，可能需要等待输入输出（I/O）完成。同步代码通常在当前操作返回后才继续；异步代码在等待支持异步的操作时，可以暂停当前任务，让其他已安排的任务运行。
+#### 为什么程序需要等待
 
-例如，两个网络请求各需等待一段时间：顺序执行时，第二个请求通常要等第一个结束才开始；并发执行时，一个请求等待响应的期间，另一个请求可以继续进行。并发指多个任务在一段时间内交替推进，不一定在同一时刻同时运行。
+程序请求网络、查询数据库或读取文件时，常常要等待输入输出（I/O）完成。例如，发送请求后，需要等待服务器返回结果；这段时间程序并不一定在持续计算。
 
-异步尤其适合有大量 I/O 等待的场景。它不等于多线程，也不会自动加快 CPU 密集型计算；普通阻塞文件操作或同步网络调用也不会因为写在异步函数中就变成异步操作。
+#### 同步与异步有什么区别
 
-### 2. 协程与 `async` / `await`
+以两个网络请求为例：
 
-#### 协程函数和协程对象
+| 执行方式 | 第一个请求等待响应时 | 第二个请求何时开始 |
+| --- | --- | --- |
+| 同步顺序执行 | 当前执行流程等待第一个请求返回 | 第一个请求结束后 |
+| 异步并发执行 | 当前任务可以暂停，让已安排的其他任务运行 | 如果已提前安排，可以在第一个请求等待时开始 |
 
-使用 `async def` 定义且函数体不含 `yield` 的函数称为协程函数。调用它会创建一个**协程对象**，代表这次调用；此时函数体尚未执行，也不会自动安排运行。
+**并发**指多个任务在一段时间内交替推进，不要求它们在同一时刻同时运行。仅把函数写成 `async def` 或使用一次 `await`，不会自动创建其他任务。
+
+#### 异步的适用场景与限制
+
+- **适用场景**：需要同时等待大量网络或其他 I/O 操作，例如并发请求多个服务。
+- **与线程的关系**：异步不等于多线程；多个异步任务可以由同一线程中的事件循环协调。
+- **计算密集型工作**：异步不会自动加快 CPU 密集型计算。
+- **阻塞操作**：同步网络调用、普通文件操作或 `time.sleep()` 放入异步函数后仍可能阻塞事件循环。
+
+### 2. 协程：定义、运行与等待
+
+#### 协程函数与协程对象
+
+**协程**是可以在等待时暂停、稍后继续执行的程序单元。使用 `async def` 定义、且函数体中不含 `yield` 的函数称为协程函数。
+
+调用协程函数会得到一个**协程对象**，但不会立即执行函数体。例如，`say_hello()` 创建一个对象；需要运行或等待这个对象，才会执行其中的代码。
+
+#### 运行入口协程：asyncio.run()
+
+在普通 Python 脚本中，`asyncio.run(coro)` 可以运行入口协程：它接收协程对象，创建并管理事件循环，等协程结束后返回结果并关闭循环。
 
 ```python
 import asyncio
 
+
+async def say_hello():
+    print("你好")
+    return "完成"
+
+
+coro = say_hello()  # 创建协程对象，还没有打印
+print("协程对象已创建")
+result = asyncio.run(coro)  # 运行协程，等待结束并取得返回值
+print(result)
+```
+
+输出：
+
+```text
+协程对象已创建
+你好
+完成
+```
+
+`asyncio.run()` 通常放在脚本入口；同一线程已经有运行中的事件循环时不能再次调用。协程对象如果既未运行、也未安排，Python 可能提示 `coroutine was never awaited`；一个已完成的协程对象不能再次运行，需要重新调用函数创建。
+
+#### 等待协程完成：await
+
+在协程函数内部，可以用 `await` 运行并等待另一个协程。**当前流程中 `await` 后面的语句，要等被等待的操作完成后才会执行。**
+
+```python
+import asyncio
+
+
 async def get_answer():
-    print("开始获取回答")
-    await asyncio.sleep(0.1)  # 模拟需要等待的异步操作
+    await asyncio.sleep(0.1)  # 模拟等待异步操作
     return "天空通常呈蓝色"
 
-async def main():
-    coro = get_answer()       # 创建协程对象，尚未执行函数体
-    answer = await coro       # 驱动并等待这个协程
-    print(answer)
 
-main_coro = main()            # 创建 main 的协程对象
-asyncio.run(main_coro)        # 启动事件循环，运行 main
+async def main():
+    answer = await get_answer()  # 等待返回值
+    print(answer)  # get_answer 完成后才执行
+
+
+asyncio.run(main())
+```
+
+`get_answer()` 创建协程对象，`await` 等待它完成并得到返回的字符串。能够放在 `await` 后面的对象统称**可等待对象**；协程对象是其中一种，下一节的 `Task` 也是。普通字符串不能直接 `await`。
+
+`asyncio.sleep(delay)` 用于模拟非阻塞等待，`delay` 以秒为单位；默认等待完成后返回 `None`。当等待使当前任务实际暂停时，其他**已经安排**的任务可能运行；如果结果已经就绪，`await` 也可能立即继续，不一定发生切换。直接 `await` 不会自动创建其他独立任务。
+
+#### 示例：依次等待两个协程
+
+下面先等 A 完成，再调用 B。这里没有提前安排 B，因此 A 等待期间 B 不会开始：
+
+```python
+import asyncio
+
+
+async def work(name, delay):
+    print(f"{name}：开始")
+    await asyncio.sleep(delay)
+    print(f"{name}：结束")
+
+
+async def main():
+    await work("A", 2)  # A 结束后才执行下一行
+    await work("B", 1)
+
+
+asyncio.run(main())
+```
+
+输出依次为 `A：开始`、`A：结束`、`B：开始`、`B：结束`；两次等待不重叠，理想耗时约三秒。若存在其他已安排的任务，它们仍可能在 A 或 B 等待时运行；本例只是没有安排它们。
+
+### 3. 事件循环与并发任务
+
+#### 事件循环与任务是什么
+
+**事件循环**负责协调异步工作：运行可以继续的任务，并在等待的操作就绪后安排任务恢复。**任务**（`asyncio.Task`）将协程安排给事件循环执行，使它可以与其他已安排的任务交替推进。
+
+任务之间的切换通常发生在等待尚未完成、当前任务实际暂停时；`await` 不一定发生切换，并发也不表示一定在多个线程中同时执行。
+
+#### 创建任务：asyncio.create_task()
+
+`asyncio.create_task(coro)` 接收一个协程对象，将其安排为独立任务，并返回 `Task` 对象。应保留返回的任务引用，并在合适的时候等待它，以取得结果或处理异常；该函数必须在有正在运行的事件循环的线程中调用。
+
+#### 示例：等待期间运行另一个已安排的任务
+
+下面先安排 B，再直接 `await` A。`asyncio.Event` 是一个异步信号：`wait()` 等待信号，`set()` 发出信号。本例用信号确定执行顺序，不依赖计时，也不使用 `gather()`。
+
+```python
+import asyncio
+
+
+async def work_a(ready):
+    print("A：等待 B 发信号")
+    await ready.wait()  # 信号尚未发出时，当前任务暂停
+    print("A：收到信号，结束")
+
+
+async def work_b(ready):
+    print("B：运行并发信号")
+    ready.set()
+
+
+async def main():
+    ready = asyncio.Event()
+    task_b = asyncio.create_task(work_b(ready))  # 提前安排 B
+    await work_a(ready)  # 当前流程等待 A 结束
+    print("main：A 已完成，继续执行")
+    await task_b  # 确认 B 结束，并处理可能的异常
+
+
+asyncio.run(main())
+```
+
+输出：
+
+```text
+A：等待 B 发信号
+B：运行并发信号
+A：收到信号，结束
+main：A 已完成，继续执行
 ```
 
 执行过程：
 
-1. `main()` 创建 `main_coro`；`asyncio.run()` 创建事件循环并运行它。
-2. `main` 调用 `get_answer()`，创建新的协程对象 `coro`。
-3. `await coro` 驱动并等待该协程；结果返回后，`main` 继续执行并打印结果。
-4. `main` 结束后，`asyncio.run()` 关闭事件循环。
+1. `main()` 创建事件并安排 B；B 此时已安排，但不要求立即执行。
+2. `main()` 直接等待 A。A 运行到 `await ready.wait()`，因信号尚未发出而暂停。
+3. 事件循环运行已安排的 B。B 调用 `ready.set()` 发出信号并结束。
+4. A 恢复并结束，`await work_a(ready)` 才返回；随后 `main` 才打印并等待 B。
 
-`answer = await get_answer()` 是创建协程对象后立即等待它的常见写法。这里的“驱动”指推进协程执行，直到它完成或需要等待。直接 `await` 子协程通常在当前任务中执行，并不会自动创建独立的 `Task`。
+因此，`await` 后面的语句不会提前执行，但其他已安排的任务可以在当前任务暂停时运行。这个例子中让 B 成为独立任务的是 `create_task()`，不是 `await`。
 
-#### `await` 等待什么
+#### 等待多个任务：asyncio.gather()
 
-`await` 等待一个**可等待对象**完成，并取得其结果。协程对象、`asyncio.Task` 和 `Future` 都是可等待对象。
-
-当等待的操作尚未完成、当前任务实际暂停时，事件循环可以运行其他已安排的任务；若结果已就绪，`await` 也可能立即返回。单独使用 `await` 不会自动创建其他任务。
-
-#### 未等待警告
-
-如果协程对象被创建后既没有被等待，也没有被安排运行，Python 可能在回收该对象时提示 `RuntimeWarning: coroutine '...' was never awaited`。每次调用协程函数都会创建新对象；等待其中一个，不会执行另一个。已经执行完成的协程对象不能再次等待，需要重新调用函数。
-
-`async def` 函数体如果含有 `yield`，定义的则是**异步生成器函数**；调用后得到异步生成器，使用方式见第 5 节。
-
-### 3. 事件循环与任务
-
-#### 事件循环如何工作
-
-事件循环是 `asyncio` 运行和协调异步任务的机制。它在当前线程中推进可以运行的任务，并在任务等待的操作准备好后安排其继续执行。
-
-一个典型过程是：任务 A 运行 → A 等待尚未完成的操作并暂停 → 任务 B 运行 → A 等待的操作完成 → A 在之后的调度中继续运行。只有已经安排的其他任务才能在等待期间运行。
-
-这种协作式切换通常发生在同一线程中，不意味着每个任务都有独立线程；也不是每遇到 `await` 就必然切换。
-
-#### 协程对象与 `Task`
-
-协程对象表示一次协程调用；`asyncio.Task` 将协程包装为由事件循环调度的任务。下面的例子安排两个任务并发等待：
+当多个操作已经安排，需要等待它们全部完成时，可以使用 `asyncio.gather(*aws)`。它接收多个可等待对象；`await` 它后得到结果列表，结果顺序与传入顺序一致。
 
 ```python
 import asyncio
 
-async def work(name):
-    print(f"{name} 开始")
-    await asyncio.sleep(1)  # 等待期间，另一个任务可以运行
-    print(f"{name} 完成")
+
+async def work(name, delay):
+    await asyncio.sleep(delay)
     return name
 
+
 async def main():
-    first = asyncio.create_task(work("任务 A"))
-    second = asyncio.create_task(work("任务 B"))
-    results = await asyncio.gather(first, second)
-    print(results)
+    task_a = asyncio.create_task(work("A", 2))
+    task_b = asyncio.create_task(work("B", 1))
+    results = await asyncio.gather(task_a, task_b)
+    print(results)  # 即使 B 先完成，结果仍按传入顺序排列
+
 
 asyncio.run(main())
 ```
 
-两个任务都被安排后，可以在等待期间交替推进；理想情况下总耗时约为 1 秒，而不是两次等待时间之和。`gather` 等待两个任务并按传入顺序返回结果；实际输出顺序和耗时可能受调度影响。对比之下，依次写 `await work("任务 A")`、`await work("任务 B")` 会先等 A 完成再开始 B。
+本例输出 `['A', 'B']`，理想等待时间约两秒。`gather()` 也可接收协程对象并将其安排为任务；本例显式创建任务，是为了看清“安排”和“等待”的区别。默认情况下，一个操作的异常会传播给等待者，但不会因此自动取消其他已提交任务；`return_exceptions=True` 可把异常作为结果收集。
 
-#### 阻塞代码的影响
+#### 依次等待与并发任务的区别
 
-在事件循环所在的线程中直接执行阻塞操作，例如 `time.sleep()`、同步网络请求或长时间计算，会阻止该线程中的其他异步任务及时运行。优先使用对应的异步接口；必要时可根据任务性质将阻塞 I/O 放到线程中、将 CPU 密集工作交给进程处理。
-
-### 4. 异步代码的运行环境
-
-| 环境 | 常见运行方式 | 说明 |
+| 写法 | 执行方式 | A 等 2 秒、B 等 1 秒时的理想耗时 |
 | --- | --- | --- |
-| 普通 Python 脚本 | `asyncio.run(main())` | 创建事件循环，运行入口协程，结束后关闭事件循环 |
-| 已在协程中 | `await operation()` | 在已有任务和事件循环中等待操作 |
-| 异步 Web 应用 | 由 ASGI 服务器管理 | 服务器运行事件循环并调用异步请求处理函数 |
+| `await work("A", 2)`，再 `await work("B", 1)` | A 完成后才调用 B | 约 3 秒 |
+| 先用 `create_task()` 安排 A、B，再等待它们 | A 等待时，已安排的 B 可以运行 | 约 2 秒 |
 
-`asyncio.run()` 通常用于脚本入口；同一线程已有正在运行的事件循环时不能再次调用。交互环境是否支持顶层 `await` 取决于具体环境；常见的 Jupyter 环境支持。
+时间仅用于解释等待是否重叠；实际耗时受调度和运行环境影响。依次 `await` 时，其他**已经安排**的任务仍可以运行；上表第一行只是没有提前安排 B。
 
-FastAPI 等异步 Web 应用通常由 Uvicorn 等 ASGI 服务器运行。ASGI 是 Python Web 应用与异步服务器之间的接口规范；请求处理函数中可以直接 `await` 异步操作，无需再调用 `asyncio.run()`。
+#### 阻塞操作的影响
 
-### 5. 异步迭代与流式数据
+在事件循环所在的线程中直接调用 `time.sleep()`、同步网络请求或执行长时间计算，会妨碍该线程中的其他任务及时运行。优先使用异步 I/O 接口；必要时可用 `asyncio.to_thread(func, *args)` 将阻塞 I/O 放到线程中，CPU 密集工作可考虑进程池。
+
+
+### 4. 异步迭代
 
 #### 为什么需要异步迭代
 
-有些数据会陆续到达。例如，模型回答可能分成多个片段，程序可以收到一段就显示一段，不必等完整回答结束。
+假设聊天模型的回答会分两段到达：“天空”和“是蓝色的”。程序可以等两段全部到齐再显示，也可以收到一段就显示一段，让用户更早看到内容。
 
-`async for` 用来逐项接收异步数据。获取下一项时，如果数据还没准备好，当前任务可以等待；拿到数据后执行循环体，然后再请求下一项。
+**异步迭代**用于后一种逐项获取的过程：请求下一项数据，如果它还没准备好，就异步等待；拿到后处理，再请求下一项。等待期间，其他已安排的任务有机会运行。
 
-#### 先看一个完整示例
+#### 示例：逐段产生并接收数据
+
+下面的例子使用 `asyncio.sleep()` 模拟等待，并不实际请求聊天模型。`produce()` 负责逐段提供文字，`main()` 负责逐段接收并打印。
 
 ```python
 import asyncio
 
-async def get_text(text):
-    await asyncio.sleep(0.5)  # 模拟等待数据到达
-    return text
 
 async def produce():
     for text in ("天空", "是蓝色的"):
-        chunk = await get_text(text)  # 等待本次异步调用的结果
-        yield chunk                   # 产出一段，暂停在这里
+        await asyncio.sleep(0.5)  # 模拟等待下一段数据
+        yield text  # 产出一段后暂停，等待下一次取值
+
 
 async def main():
-    stream = produce()                # 创建异步生成器对象
-    async for chunk in stream:        # 逐项等待并接收
+    stream = produce()  # 创建异步生成器对象
+    async for chunk in stream:
         print(chunk, end="", flush=True)
     print()
+
 
 asyncio.run(main())
 ```
 
-运行后，程序约每隔半秒显示一段，最终输出“天空是蓝色的”。示例中，对象的关系和获取下一项的过程如下：
+运行后，程序约每隔半秒显示一段，最后输出“天空是蓝色的”。数据从产生到显示的过程是：
 
-```mermaid
-flowchart TD
-    S[异步生成器对象 stream<br/>（是一种异步迭代器）] -->|调用 __anext__| A[可等待对象 A<br/>Python 创建，用于推进生成器并获取下一项]
-    A -->|等待 A，生成器开始或继续执行| B[协程对象 B<br/>get_text 调用的结果，是一种可等待对象]
-    B -->|生成器内部 await B| Y[yield 产出数据片段]
-    Y -->|A 完成| C[async for 得到数据片段]
-```
+1. `produce()` 创建异步生成器对象 `stream`；这时 `produce` 的函数体还没有开始执行。
+2. `async for` 请求第一项，`produce` 开始执行：先等待半秒，再通过 `yield text` 产出“天空”，并暂停在 `yield` 处。
+3. 循环体将“天空”交给 `print` 显示，然后 `async for` 请求下一项。
+4. `produce` 从上次暂停处继续，等待半秒后产出“是蓝色的”；循环体显示这一段。
+5. 再次请求时，`produce` 已经没有数据，`async for` 随之结束。
 
-执行过程如下：
+#### 异步迭代器
 
-| 步骤 | 操作 | 结果 |
-| --- | --- | --- |
-| 1. 启动 | `asyncio.run(main())` 运行 `main`；`produce()` 创建异步生成器 `stream` | `produce` 的函数体尚未执行 |
-| 2. 请求第一项 | `async for` 在内部调用异步生成器的 `__anext__()` | Python 创建一个可等待对象，用于推进该生成器并获取下一项；此时还没有得到数据 |
-| 3. 等待数据 | 循环等待该对象，生成器开始执行；`await get_text("天空")` 等待新创建的协程对象 | 协程完成后返回字符串“天空” |
-| 4. 产出并处理 | `yield chunk` 产出字符串并暂停生成器 | 取值操作完成，循环体接收并打印“天空” |
-| 5. 继续直到结束 | 循环再次调用并等待 `__anext__()`，生成器从暂停处继续 | 产出并打印“是蓝色的”；再次取值时生成器结束，循环随之结束 |
+##### 什么是异步迭代器
 
-图中的 A 和 B 是不同的可等待对象：A 用于获取下一项，B 是 `get_text` 返回的协程对象。对于其他异步迭代器，取下一项时返回的可等待对象也可以是协程对象；`yield` 交出的 `chunk` 则是字符串数据。
+**异步迭代器**是能够逐项提供数据的对象；获取下一项时可以异步等待。它适合数据需要逐段获取的场景。
 
-也可以直接写 `async for chunk in produce():`。括号不能省略：`produce` 是函数，`produce()` 才会创建异步生成器对象。
+**异步生成器对象是一种异步迭代器**：上例中的 `stream` 就是通过调用 `produce()` 得到的异步生成器对象，因此可以用 `async for` 接收其中的数据。异步迭代器也可以通过其他方式实现，并不一定都是异步生成器。
 
-#### `async for` 如何获取下一项
+##### 异步迭代器如何取值
 
-普通 `for` 和 `async for` 都先获取迭代器，再逐项取值；区别在于异步取值返回的是可等待对象。
+异步迭代器通过以下接口提供数据，平时不必手动调用：
 
-| 操作 | 普通 `for` | `async for` |
-| --- | --- | --- |
-| 获取迭代器 | `__iter__()` 返回迭代器 | `__aiter__()` 返回异步迭代器 |
-| 获取下一项 | `__next__()` 返回元素 | `__anext__()` 返回可等待对象，等待后得到元素 |
-| 结束信号 | `StopIteration` | `StopAsyncIteration` |
+- **`__aiter__()`**：返回异步迭代器。能够提供异步迭代器的对象称为**异步可迭代对象**；本例中 `stream.__aiter__()` 返回 `stream` 自身。
+- **`__anext__()`**：返回一个可等待对象。等待它后得到下一项数据；没有更多数据时会发出 `StopAsyncIteration`。
 
-**为什么先调用 `__aiter__()`？** 因为 `async for` 接收的是异步可迭代对象，它提供 `__aiter__()` 获取异步迭代器；这个对象不一定本身就是迭代器。这类似普通 `for` 先从列表这样的可迭代对象获取迭代器。
+#### 用 async for 接收数据
 
-在本例中，`produce()` 返回的异步生成器已经是异步迭代器，所以 `stream.__aiter__()` 返回 `stream` 自身：
+`async for` 通过异步迭代器的 `__anext__()` 获取下一项，但调用后还需要等待：
+
+1. 调用 `__anext__()`，得到一个可等待对象。
+2. 等待这个对象完成，取得下一项数据。
+3. 将数据交给循环体处理，再重复取值；没有更多数据时结束循环。
+
+例如，前面完整示例中的循环：
 
 ```python
-iterator = stream.__aiter__()
-print(iterator is stream)  # True
-```
-
-这一步不会创建新的生成器或取出数据。之后调用 `__anext__()` 会返回一个用于获取下一项的可等待对象；等待它时，生成器开始或继续执行，直到产出一项数据或结束。
-
-`async for` 可以看作异步迭代的语法糖：它先获取迭代器，再反复等待下一项，直到取值时抛出 `StopAsyncIteration`。以前面的 `stream` 为例，下面展示核心过程；它应放在异步函数中，替代原来的 `async for`，且省略了特殊方法查找等细节：
-
-```python
-iterator = stream.__aiter__()
-while True:
-    try:
-        next_item = iterator.__anext__()  # 创建用于获取下一项的可等待对象
-        chunk = await next_item           # 推进 produce，直到 yield 产出片段
-        # produce 内部：
-        # chunk = await get_text(text)   # 等待字符串
-        # yield chunk                    # 产出字符串并暂停生成器
-    except StopAsyncIteration:
-        break
+async for chunk in stream:
     print(chunk, end="", flush=True)
 ```
 
-- **等待与产出**：`await next_item` 推进 `produce`。生成器先等待 `get_text(text)` 获取字符串，再通过 `yield chunk` 产出；外部等待完成后，`chunk` 得到该字符串。
-- **继续与结束**：下一轮等待从上次 `yield` 暂停的位置继续；生成器结束时抛出 `StopAsyncIteration`。
-- **异常范围**：`try` 只捕获取下一项时的结束信号；循环体中的异常不会被这里误当成迭代结束。
-- **返回对象的类型**：如果 `__anext__()` 使用普通协程函数实现，调用它返回协程对象；异步生成器返回的取值对象也是可等待的，但不一定是普通协程对象。
+可以粗略理解为下面的过程。这个片段应放在前面示例的 `main()` 中，替代原来的 `async for`；`stream` 仍由 `produce()` 创建：
 
-#### 顺序消费与并发
+```python
+iterator = stream.__aiter__()
 
-一次 `async for` 按“等待一项 → 处理一项 → 请求下一项”的顺序运行，不会自动为每个元素创建独立任务。等待时，如果当前任务实际暂停，事件循环可以运行其他已安排的任务；如果没有其他任务，就继续等待。
+while True:
+    try:
+        chunk = await iterator.__anext__()  # 等待并获取下一项
+    except StopAsyncIteration:
+        break
 
-异步等待为并发提供机会，但不等于自动并发。循环体中的同步阻塞操作仍会阻塞事件循环；需要并发处理时，应明确安排任务并考虑任务数量和结果顺序。
+    print(chunk, end="", flush=True)
+```
 
-### 6. SSE 流式接口
+这里省略了 Python 查找特殊方法等细节，仅用于理解过程；正常使用时写 `async for` 即可。**关键是：调用 `__anext__()` 先得到可等待对象，等待它完成后才得到实际数据。**
 
-#### SSE 的基本工作方式
+- **等待**：如果下一项尚未就绪，当前任务可以暂停，其他已经安排的任务有机会运行；如果数据已就绪，也可能立即继续。
+- **顺序处理**：循环体等当前这一项到达后才执行，处理完这一项后才请求下一项；`async for` 不会自动为每项创建任务。
+- **并发处理**：需要同时处理多项数据时，应显式安排任务，并考虑并发数量、异常和结果顺序。循环体中的同步阻塞操作仍会阻塞事件循环。
 
-SSE（Server-Sent Events，服务器发送事件）通过 HTTP 连接让服务器向客户端持续发送文本事件，适合逐步展示模型输出或任务进度。客户端先发起请求；之后这条事件流的方向是服务器到客户端。
+### 5. 应用：通过 SSE 发送流式数据
 
-SSE 响应的媒体类型为 `text/event-stream`。事件由文本字段组成，空行表示一个事件结束，例如：
+#### SSE 的概念与工作方式
+
+SSE（Server-Sent Events，服务器发送事件）通过 HTTP 连接由服务器向客户端持续发送文本事件，适合展示任务进度或分段输出。异步生成器负责在 Python 中逐项产生数据，SSE 规定数据如何通过 HTTP 发送；两者可以结合使用。
+
+SSE 响应的媒体类型为 `text/event-stream`；一个事件可包含 `data` 字段，空行表示事件结束：
 
 ```text
 data: 你好
@@ -1574,47 +1668,81 @@ data: 世界
 
 ```
 
-浏览器可使用 `EventSource` 接收事件。连接意外中断后它通常会自动重连；客户端不再需要接收时应调用 `close()`。实际请求若需要其他方法或自定义请求头，可根据客户端需求选择其他支持解析 SSE 的方案。
+#### 用 FastAPI 发送事件
 
-#### FastAPI 中的生产与发送
-
-下面是最小示例：异步生成器逐个产生事件，`EventSourceResponse` 将它们编码为 SSE 响应并发送。运行需安装 `fastapi`、`uvicorn` 和 `sse-starlette`；具体安装版本以项目依赖为准。
+下面的完整服务同时提供页面和事件接口。`EventSourceResponse` 接收异步生成器，将其产出的字典编码成 SSE；`data` 是事件数据。运行前安装 `fastapi`、`uvicorn` 和 `sse-starlette`。
 
 ```python
 import asyncio
+
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from sse_starlette.sse import EventSourceResponse
 
 app = FastAPI()
 
+
 async def event_generator():
     for text in ("天空", "是蓝色的"):
-        await asyncio.sleep(0.5)  # 模拟异步获取下一段内容
-        yield {"data": text}      # 交给响应对象编码为 SSE 事件
+        await asyncio.sleep(0.5)
+        yield {"data": text}  # 一次 yield 产生一个 SSE 事件
+
 
 @app.get("/events")
 async def events():
     return EventSourceResponse(event_generator())
+
+
+@app.get("/", response_class=HTMLResponse)
+async def page():
+    return """
+    <pre id="output"></pre>
+    <button id="stop">停止接收</button>
+    <script>
+      const source = new EventSource('/events');
+      source.onmessage = (event) => {
+        document.getElementById('output').textContent += event.data;
+      };
+      document.getElementById('stop').onclick = () => source.close();
+    </script>
+    """
 ```
 
-使用 `uvicorn 文件名:app` 启动服务后，浏览器可以通过以下代码接收该示例的事件：
+将代码保存为 `sse_app.py`，在该文件所在目录运行 `uvicorn sse_app:app`，再打开 `http://127.0.0.1:8000/`。页面与 `/events` 同源，可看到两段文字依次出现。服务端生成器结束后，浏览器的 `EventSource` 可能自动重连，因此示例可能重复显示；点击“停止接收”调用 `close()` 可停止重连。
 
-```javascript
-const source = new EventSource("http://127.0.0.1:8000/events");
-source.onmessage = (event) => console.log(event.data);
-// 不再接收时调用 source.close()；服务器结束后 EventSource 可能重连。
-```
+#### 浏览器接收与关闭连接
 
-在实际业务中，生成器也可以通过 `async for` 获取上游异步流，再用 `yield` 将每个事件交给响应对象。若生成器持有需要释放的资源，可使用 `try/finally` 在生成器结束或被关闭时清理；具体断连和取消处理应遵循所用服务器与响应库的行为。
+- **建立连接**：`new EventSource(url)` 以给定 URL 建立事件流连接，返回 `EventSource` 实例；本例使用同源相对路径 `/events`。
+- **接收事件**：`source.onmessage = handler` 为默认 `message` 事件设置处理函数；处理函数接收事件对象，文本位于 `event.data`，不需要返回值。
+- **关闭连接**：`source.close()` 不接收参数，关闭连接并停止自动重连。
+- **使用限制**：跨源页面访问时，服务端需要配置允许该来源的 CORS；自定义请求头或使用其他 HTTP 方法时，应选择支持所需能力的客户端。
 
-参考资料：
+如果生成器持有需要释放的资源，可在 `try/finally` 中清理；客户端断连和任务取消的具体行为取决于服务器及响应库。
+
+### 6. 不同环境中的运行方式
+
+#### 普通 Python 脚本
+
+在入口处调用一次 `asyncio.run(main())`，由它创建和关闭事件循环。
+
+#### Jupyter 等交互环境
+
+如果当前环境支持顶层 `await`，可直接使用 `await main()`；已有运行中事件循环的线程不能再调用 `asyncio.run()`。具体支持情况取决于交互环境。
+
+#### FastAPI 等异步 Web 应用
+
+通常由 Uvicorn 等 ASGI 服务器管理事件循环并调用异步处理函数。ASGI 是 Python 异步 Web 应用与服务器之间的接口规范；在异步处理函数内直接 `await` 操作，不必再次调用 `asyncio.run()`。
+
+### 参考资料
+
+本节 Python 示例按本地 Python 3.11 行为核对；官方网页本次无法访问，FastAPI 和 `sse-starlette` 的具体版本兼容性待按实际安装版本核实。
 
 - [Python 3.11：协程和任务](https://docs.python.org/3.11/library/asyncio-task.html)
 - [Python 3.11：运行 asyncio 程序](https://docs.python.org/3.11/library/asyncio-runner.html)
 - [Python 3.11：异步迭代器协议](https://docs.python.org/3.11/reference/datamodel.html#asynchronous-iterators)
-- [Python 3.11：`async for` 语句](https://docs.python.org/3.11/reference/compound_stmts.html#the-async-for-statement)
 - [MDN：使用服务器发送事件](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
 - [sse-starlette 项目文档](https://github.com/sysid/sse-starlette)
+
 
 ## 使用 uv 搭建和运行 Python 项目
 
@@ -4237,6 +4365,135 @@ result = graph.invoke({"messages": [{"role": "user", "content": "..."}]})
 | on_prompt_start     | [模板名称]   |                                | {"question": "hello"}                         |                                                 |
 | on_prompt_end       | [模板名称]   |                                | {"question": "hello"}                         | ChatPromptValue(messages: [SystemMessage, ...]) |
 
+### Callback 处理
+
+#### 回调概念
+
+LangChain 提供了一个回调系统，允许在 LLM 应用的各个阶段插入自定义逻辑，适用于日志记录、监控、流式处理等场景。通过 API 中的 `callbacks` 参数订阅事件，这个参数接收实现了回调方法的处理程序对象列表。
+
+#### 回调事件
+
+回调系统覆盖了 LangChain 执行链路中的主要节点：
+
+| 事件 | 触发时机 | 对应方法 |
+| --- | --- | --- |
+| Chat model start | 聊天模型开始运行 | `on_chat_model_start` |
+| LLM start | LLM 开始运行 | `on_llm_start` |
+| LLM new token | LLM/聊天模型产出一个新 token | `on_llm_new_token` |
+| LLM ends | LLM/聊天模型运行结束 | `on_llm_end` |
+| LLM errors | LLM/聊天模型出错 | `on_llm_error` |
+| Chain start | 链开始运行 | `on_chain_start` |
+| Chain end | 链运行结束 | `on_chain_end` |
+| Chain error | 链运行出错 | `on_chain_error` |
+| Tool start | 工具开始运行 | `on_tool_start` |
+| Tool end | 工具运行结束 | `on_tool_end` |
+| Tool error | 工具运行出错 | `on_tool_error` |
+| Agent action | Agent 执行某个动作 | `on_agent_action` |
+| Agent finish | Agent 运行结束 | `on_agent_finish` |
+| Retriever start | 检索器开始运行 | `on_retriever_start` |
+| Retriever end | 检索器运行结束 | `on_retriever_end` |
+| Retriever error | 检索器运行出错 | `on_retriever_error` |
+| Text | 任意文本被运行 | `on_text` |
+| Retry | 重试事件发生 | `on_retry` |
+
+#### 回调处理程序
+
+上面的事件表说明了执行过程中可能发生什么；要在事件发生时记录日志或执行其他逻辑，需要先编写**回调处理程序**（Callback Handler）。它是一个对象，其中的方法负责处理相应的事件。例如，需要在聊天模型开始和结束时记录日志，就可以继承 LangChain 提供的 `BaseCallbackHandler`，分别重写 `on_chat_model_start` 和 `on_llm_end`，不必实现所有事件方法。
+
+组件运行时，`CallbackManager`（回调管理器）将事件分发给已注册的处理程序，并调用其中对应的方法。
+
+聊天模型开始时使用 `on_chat_model_start`；非聊天的文本 LLM 开始时使用 `on_llm_start`。两类模型结束时都可通过 `on_llm_end` 接收结果。具体会触发哪些事件取决于组件和运行方式。
+
+#### 注册回调处理程序
+
+定义处理程序后，还需要通过 `callbacks` 注册它，LangChain 才能在运行时调用它。常见的传递位置有两种：
+
+- **构造时注册**：例如 `ChatOpenAI(callbacks=[handler])`。该处理程序随这个模型实例使用，用于该实例的调用；它通常只作用于该组件自身。
+- **调用时注册**：例如 `chain.invoke(input, config={"callbacks": [handler]})`。处理程序用于这次调用，并可向参与本次执行的子组件传播，例如链中的提示模板和模型；后续调用不会仅因这一次注册而自动使用该处理程序。
+
+因此，一次链调用可能产生多个同类事件：`prompt | model` 中，链本身和提示模板都可能触发 `on_chain_start`。这不表示模型一定调用了两次；可结合事件类型和运行标识判断。下面的示例展示如何定义处理程序并在调用时注册。
+
+以上说明依据本地安装的 `langchain-core 1.6.1` 核对；完整方法及版本差异可参考 [BaseCallbackHandler API](https://reference.langchain.com/python/langchain-core/callbacks/base/BaseCallbackHandler)。本次官方页面未能访问，具体行为以所用版本为准。
+
+#### 运行时传递回调示例
+
+在 `invoke()` 时通过 `config` 传入回调，可以避免手动将处理程序附加到每个嵌套对象上——所有涉及的对象都会共用这些回调：
+
+```python
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI
+
+
+class LoggingHandler(BaseCallbackHandler):
+    def on_chat_model_start(self, serialized, messages, **kwargs) -> None:
+        print("Chat model started")
+
+    def on_llm_end(self, response, **kwargs) -> None:
+        print(f"Chat model ended, response: {response}")
+
+    def on_chain_start(self, serialized, inputs, **kwargs) -> None:
+        print(f"Chain {serialized.get('name')} started")
+
+    def on_chain_end(self, outputs, **kwargs) -> None:
+        print(f"Chain ended, outputs: {outputs}")
+
+
+callbacks = [LoggingHandler()]
+llm = ChatOpenAI(model="gpt-4")
+prompt = ChatPromptTemplate.from_template("What is 1 + {number}?")
+chain = prompt | llm
+chain.invoke({"number": "2"}, config={"callbacks": callbacks})
+```
+
+输出中可以看到链和模型的事件依次触发：
+
+```text
+Chain RunnableSequence started
+Chain ChatPromptTemplate started
+Chain ended, outputs: messages=[HumanMessage(content='What is 1 + 2?')]
+Chat model started
+Chat model ended, response: ...
+Chain ended, outputs: content='3' ...
+```
+
+#### 自定义回调：流式输出
+
+除了日志，回调还可以实现流式输出。通过重写 `on_llm_new_token`，可以在模型逐 token 生成时立即获取每个 token：
+
+```python
+from langchain_openai import ChatOpenAI
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.prompts import ChatPromptTemplate
+
+class MyCustomHandler(BaseCallbackHandler):
+    def on_llm_new_token(self, token: str, **kwargs) -> None:
+        print(f"My custom handler, token: {token}")
+
+
+prompt = ChatPromptTemplate.from_messages(["给我讲个关于{animal}的笑话，限制20个字"])
+# streaming=True 启用流式生成；callbacks 将自定义处理程序传入构造函数
+model = ChatOpenAI(
+    model="gpt-4", streaming=True, callbacks=[MyCustomHandler()]
+)
+chain = prompt | model
+response = chain.invoke({"animal": "猫"})
+print(response.content)
+```
+
+输出中每个 token 都会触发 `on_llm_new_token`：
+
+```text
+My custom handler, token: 猫
+My custom handler, token: 对
+My custom handler, token: 主
+My custom handler, token: 人
+...
+猫对主人说："你知道我为什么不笑吗？" 主人摇头，猫说："因为我是'喵'星人，不是笑星人。"
+```
+
+> 完整的事件列表和 `BaseCallbackHandler` 接口参考 [LangChain API 文档](https://api.python.langchain.com/en/latest/callbacks/langchain_core.callbacks.base.BaseCallbackHandler.html)。
+
 ## 调试
 
 ### 1. 概念
@@ -5481,6 +5738,103 @@ for document in results:
 检索结果依赖资料、模型和配置，不保证一定相关。后文[案例：从文档到检索问答](#案例从文档到检索问答)展示如何利用结果生成回答；将 Retriever 包装为 Agent 工具的方法见前文[6.2.3](#623-将-retriever-包装为-agent-工具)。
 
 以上行为根据项目锁定的 `langchain-core 1.6.1` 及本地安装的实现核对。参考：[VectorStore.as_retriever API](https://reference.langchain.com/python/langchain-core/vectorstores/base/VectorStore/as_retriever)、[BaseRetriever API](https://reference.langchain.com/python/langchain-core/retrievers/BaseRetriever)。本次官方页面不可访问，接口以所用版本文档为准。
+
+#### 自定义 Retriever
+
+##### 为什么需要自定义 Retriever
+
+当资料来自自有数据库、业务接口，或需要使用特定的匹配规则时，可以继承 `BaseRetriever` 实现检索逻辑。它接收查询字符串，返回 `Document` 列表；调用方仍可使用统一的 Runnable 接口，而不需要了解内部如何查找文档。
+
+##### 实现接口
+
+定义子类时，实现同步方法 `_get_relevant_documents(query, *, run_manager)`；需要使用原生异步 I/O 时，可选实现异步方法 `_aget_relevant_documents(query, *, run_manager)`。`run_manager` 由框架传入，用于回调和跟踪；调用方通常使用 `invoke()` 或 `ainvoke()`，不直接调用这些带下划线的实现方法。未提供原生异步实现时，当前版本默认将同步检索委托给线程执行。
+
+##### 动物检索器示例
+
+下面的 `AnimalRetriever` 与动物检索器示例采用相同的匹配规则：不区分大小写，查找正文中包含查询文本的文档，按原顺序最多返回 `k` 条。运行前需安装 `langchain-core`；示例只使用内存数据，不需要模型服务或网络。
+
+```python
+import asyncio
+
+from langchain_core.callbacks import (
+    AsyncCallbackManagerForRetrieverRun,
+    CallbackManagerForRetrieverRun,
+)
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
+
+
+class AnimalRetriever(BaseRetriever):
+    documents: list[Document]
+    k: int
+
+    def _get_relevant_documents(
+        self, query: str, *, run_manager: CallbackManagerForRetrieverRun
+    ) -> list[Document]:
+        matches = []
+        for document in self.documents:
+            if len(matches) >= self.k:
+                break
+            if query.lower() in document.page_content.lower():
+                matches.append(document)
+        return matches
+
+    async def _aget_relevant_documents(
+        self, query: str, *, run_manager: AsyncCallbackManagerForRetrieverRun
+    ) -> list[Document]:
+        # 此处数据在内存中；实际异步 I/O 应在这里 await 异步客户端。
+        matches = []
+        for document in self.documents:
+            if len(matches) >= self.k:
+                break
+            if query.lower() in document.page_content.lower():
+                matches.append(document)
+        return matches
+
+
+documents = [
+    Document(page_content="狗是忠诚的伴侣。", metadata={"type": "狗"}),
+    Document(page_content="猫是独立的宠物。", metadata={"type": "猫"}),
+    Document(page_content="金鱼是适合初学者的宠物。", metadata={"type": "鱼"}),
+]
+retriever = AnimalRetriever(documents=documents, k=1)
+
+print(retriever.invoke("宠物"))  # 返回猫文档，最多一条
+print(retriever.batch(["猫", "狗"]))  # 分别检索，返回两个结果列表
+
+
+async def main():
+    print(await retriever.ainvoke("宠物"))
+    print(await retriever.abatch(["猫", "狗"]))
+
+    # 观察一次检索的事件类型；具体字段取决于版本和配置。
+    async for event in retriever.astream_events("猫", version="v2"):
+        print(event["event"])
+
+
+asyncio.run(main())
+```
+
+- **创建实例参数**
+    - `documents`：待检索的 `Document` 列表，正文用于匹配，元数据随结果保留。
+    - `k`：最多返回的文档数量；本例设为 `1`，`k=0` 时返回空列表。这个示例假定 `k` 非负。
+- **实例调用方法**
+    - `retriever.invoke(query)`：同步接收查询字符串，返回匹配的 `Document` 列表；没有匹配时返回空列表。
+    - `retriever.batch(queries)`：接收查询字符串列表，返回与输入顺序对应的文档列表的列表。
+    - `await retriever.ainvoke(query)` 和 `await retriever.abatch(queries)`：异步执行单个或多个查询，返回结构分别对应同步方法；须在异步函数中使用 `await`。
+    - `retriever.astream_events(query, version="v2")`：返回异步事件流，可用 `async for` 消费；示例会观察到检索开始和结束等事件，事件中的运行标识可用于跟踪一次调用。
+- **实例属性**
+    - `retriever.documents`、`retriever.k`：分别保存待检索的文档和最多返回数量。
+
+##### 结果与边界
+
+这个示例是字符串包含匹配，不计算向量或语义相似度，也不按相关性排序；查询为空字符串时会匹配正文，结果仍受 `k` 限制。
+
+##### 事件与异步说明
+
+`astream_events()` 可观察检索过程中的事件，例如 `on_retriever_start` 和 `on_retriever_end`。虽然示例实现了 `async def`，其循环没有异步 I/O，不会因此自动变快；对网络或数据库检索，可在异步实现中调用相应的异步客户端。`asyncio.run()` 适用于普通 Python 脚本；已有事件循环的环境中应直接 `await main()`。
+
+接口行为依据本地安装的 `langchain-core 1.6.1` 核对，参考 [BaseRetriever API](https://reference.langchain.com/python/langchain-core/retrievers/BaseRetriever)。本次官方页面无法访问，版本差异以实际安装版本为准。
 
 ### 常见向量存储与检索方案
 
