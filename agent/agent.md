@@ -7101,8 +7101,14 @@ answer_prompt = ChatPromptTemplate.from_messages([
     MessagesPlaceholder("chat_history"),
     ("human", "{input}"),
 ])
+# 创建一个带有历史记录感知的检索器
+# 有历史时先改写追问，再把查询交给检索器；无历史时直接检索。
 history_retriever = create_history_aware_retriever(model, retriever, rewrite_prompt)
+# 创建一个带有聊天历史记录的问答链
+# 将检索文档填入回答提示词的 context，并结合历史生成回答。
 answer_chain = create_stuff_documents_chain(model, answer_prompt)
+# 创建一个带有历史记录感知的检索链
+# 将历史感知检索链和问答链组合成完整的 RAG 链。
 rag_chain = create_retrieval_chain(history_retriever, answer_chain)
 
 store = {}
