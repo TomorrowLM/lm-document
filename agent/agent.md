@@ -7149,6 +7149,26 @@ print("保存的消息数：", len(store["demo"].messages))
 
 运行时，第一轮没有历史，直接打印原问题作为检索查询；第二轮先打印含历史的改写提示，再打印模拟的独立查询。回答提示中可以同时看到历史消息和资料正文。两轮结束后 `demo` 会话中有四条消息：两条用户消息和两条回答。
 
+#### 与 ConversationalRetrievalChain 的区别
+
+`ConversationalRetrievalChain` 是旧版的对话检索问答链，将问题改写、文档检索和回答生成封装在一个对象中；上面的 `rag_chain` 则把历史感知检索链与回答链显式组合。二者用途相近，但输入、输出和历史管理方式并不完全相同。
+
+下面对比 PDF 问答示例中的 `conversation_chain` 与本节示例：
+
+| 对比项 | PDF 示例：`conversation_chain` | 本节：`rag_chain` 与 `conversation` |
+| --- | --- | --- |
+| 创建方式 | `ConversationalRetrievalChain.from_llm()` 封装对话检索流程 | 分别创建历史感知检索链、回答链，再用 `create_retrieval_chain()` 组合 |
+| 当前问题 | 调用时使用 `question` | 调用时使用 `input` |
+| 对话历史 | 调用方从 Streamlit 会话状态读取并通过 `chat_history` 传入 | 外层 `RunnableWithMessageHistory` 根据 `session_id` 读取并注入 `chat_history` |
+| 检索文档 | 设置 `return_source_documents=True` 后，通过 `source_documents` 获取 | 从 `context` 获取 `Document` 列表 |
+| 保存历史 | PDF 示例在调用成功后手动更新 Streamlit 会话状态 | 外层历史包装器在调用成功后更新历史对象 |
+
+因此，本节的 `rag_chain` 负责检索和回答，外层的 `conversation` 才负责按会话读取和保存历史；不能仅将 `conversation_chain` 改名为 `rag_chain` 就直接替换。
+
+两种链也可能使用不同的回答问题：本节回答提示词使用用户原始的 `{input}`；PDF 示例所用旧链在本地默认配置 `rephrase_question=True` 下，回答阶段使用改写后的问题。具体行为取决于链和提示词配置。
+
+PDF 示例位于 [pdf_search.py](../../lm-ai-future/study/day10-langchian-rag/pdf-search/pdf_search.py)。本地 `langchain-classic 1.0.8` 将 `ConversationalRetrievalChain` 标记为弃用，适合用于理解和维护已有代码；迁移时应按项目实际版本和需求核对接口。参考：[ConversationalRetrievalChain API](https://reference.langchain.com/python/langchain-classic/chains/conversational_retrieval/base/ConversationalRetrievalChain)。
+
 #### 使用边界
 
 - 本例的模拟检索器总是返回固定文档，模拟模型也返回固定文本；它们只用于观察数据流。真实系统需要验证检索质量、问题改写效果和回答是否有资料依据。
