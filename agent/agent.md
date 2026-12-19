@@ -7003,61 +7003,9 @@ flowchart TD
     K --> J[返回回答]
 ```
 
-#### 读取会话历史
+#### 示例说明
 
-`RunnableWithMessageHistory` 包装检索问答链：调用时使用 `session_id` 找到历史对象，将历史放入 `chat_history`。同一 `session_id` 可继续使用同一份历史，不同 ID 对应不同历史。本例的字典只存在于进程内，程序退出后不会保留；它也不提供身份验证。
-
-#### 改写问题并检索文档
-
-普通检索器通常只接收一个查询字符串并返回文档列表。要处理“它有什么好处？”这样的追问，可以在检索器前增加**历史感知检索链**：先用历史补全问题，再把改写后的字符串交给原有检索器。历史由外层会话管理器注入；普通检索器本身不需要保存或直接接收聊天历史。
-
-下面的关键代码来自后面的完整示例；单独运行前，需要先导入相关 API，并创建 `model`、`retriever`、`answer_chain` 和 `get_history`：
-
-```python
-# 给改写提示词预留历史消息和当前问题的位置。
-rewrite_prompt = ChatPromptTemplate.from_messages([
-    ("system", "改写问题：根据历史，将用户的问题改写为独立问题，不要回答。"),
-    MessagesPlaceholder("chat_history"),
-    ("human", "{input}"),
-])
-
-# 包装现有检索器；该链仍返回 Document 列表。
-history_retriever = create_history_aware_retriever(
-    model, retriever, rewrite_prompt
-)
-
-# 组合检索与回答，再为整条链接入会话历史。
-rag_chain = create_retrieval_chain(history_retriever, answer_chain)
-conversation = RunnableWithMessageHistory(
-    rag_chain, get_history,
-    input_messages_key="input",
-    history_messages_key="chat_history",
-    output_messages_key="answer",
-)
-```
-
-一次调用中，各部分的职责是：
-
-1. `conversation.invoke({"input": question}, config=config)` 使用配置中的 `session_id` 调用 `get_history`，将找到的历史消息注入 `chat_history`。
-2. 历史感知检索链接收当前问题和历史。历史为空时直接把 `input` 交给检索器；有历史时，先用 `rewrite_prompt` 和模型生成一个查询字符串，再交给检索器。
-3. 检索器返回 `Document` 列表；RAG 链将它们作为 `context` 传给回答链，回答提示词仍可使用原始问题和同一份历史。
-4. 调用成功后，历史包装器将本轮输入和 `answer` 写回当前会话，供下次调用使用。
-
-例如，历史是“什么是任务分解？”，本轮输入是“它有什么好处？”；改写模型**可能**生成“任务分解有什么好处？”，检索器实际收到的是这一字符串。改写并非必定准确；后面的离线示例使用固定模拟回复，只用于观察输入输出。
-
-#### 组织回答提示词
-
-| 信息 | 如何进入提示词 | 用途 |
-| --- | --- | --- |
-| 对话历史 | 两个模板分别通过 `MessagesPlaceholder("chat_history")` 接收同一会话的历史消息 | 检索前帮助改写追问；回答时帮助理解上下文 |
-| 检索文档 | 回答链将 `Document` 格式化后填入 `{context}` | 为回答提供参考内容 |
-| 当前问题 | 通过 `{input}` 填入用户消息 | 提供本轮要处理的问题 |
-
-两个历史占位符属于两个不同的提示模板，不代表保存了两套独立历史。改写后的问题用于检索；本案例的回答提示词中 `{input}` 仍是用户的原始问题。
-
-#### 保存本轮对话
-
-回答成功生成后，历史包装器将本轮用户输入和结果中的 `answer` 写回当前会话；下次使用同一 `session_id` 时可以读取这些消息。历史和回答存储在何处取决于 `get_history` 返回的历史对象，本例使用进程内存。
+本例通过对话历史解决追问中的指代问题，并使用检索文档为回答提供依据。下面先看完整代码，再按一次调用的数据流说明历史如何进入检索和回答、检索结果如何传给模型，以及本轮对话如何保存。
 
 #### 完整示例
 
@@ -7105,11 +7053,9 @@ answer_prompt = ChatPromptTemplate.from_messages([
 # 创建一个带有历史记录感知的检索器
 # 有历史时先改写追问，再把查询交给检索器；无历史时直接检索。
 history_retriever = create_history_aware_retriever(model, retriever, rewrite_prompt)
-# 创建一个带有聊天历史记录的问答链
-# 将检索文档填入回答提示词的 context，并结合历史生成回答。
+# 文档回答链将检索文档、历史和当前问题用于生成回答。
 answer_chain = create_stuff_documents_chain(model, answer_prompt)
-# 创建一个带有历史记录感知的检索链
-# 将历史感知检索链和问答链组合成完整的 RAG 链。
+# 检索问答链先调用历史感知检索器，再调用文档回答链。
 rag_chain = create_retrieval_chain(history_retriever, answer_chain)
 
 store = {}
@@ -7132,23 +7078,21 @@ for question in ("什么是任务分解？", "它有什么好处？"):
 print("保存的消息数：", len(store["demo"].messages))
 ```
 
-- **`ChatPromptTemplate` 与 `MessagesPlaceholder`**
-    - **创建实例参数**
-        - `ChatPromptTemplate.from_messages(...)` 接收消息模板列表；`MessagesPlaceholder("chat_history")` 为历史消息预留位置。
-    - **实例调用方法**
-        - 模板在链调用时根据 `input`、`chat_history` 等键生成提示消息；回答模板还接收格式化后的 `context`。
-- **`create_history_aware_retriever(model, retriever, rewrite_prompt)`**
-    - 接收改写问题的模型、检索器和改写提示模板，返回可调用链。输入为包含 `input` 及可选 `chat_history` 的字典，输出为 `Document` 列表；历史为空时直接用 `input` 检索。
-- **`create_stuff_documents_chain(model, answer_prompt)` 与 `create_retrieval_chain(...)`**
-    - 前者将文档填入提示词的 `context`，并调用回答模型；后者组合检索链与回答链，返回的字典包含 `context` 文档列表和 `answer`。示例使用模拟模型，返回固定答案。
-- **`RunnableWithMessageHistory`**
-    - **创建实例参数**
-        - `rag_chain`：被包装的问答链；`get_history`：根据会话 ID 获取历史对象的函数。
-        - `input_messages_key="input"`：当前输入所在的键；`history_messages_key="chat_history"`：注入历史的键；`output_messages_key="answer"`：字典结果中需要保存为回复的键。
-    - **实例调用方法**
-        - `conversation.invoke({"input": question}, config=config)`：接收问题和包含 `session_id` 的配置，返回问答链的结果字典；`result["answer"]` 是回答，`result["context"]` 是检索到的文档列表。
+一次调用按以下流程运行：
 
-运行时，第一轮没有历史，直接打印原问题作为检索查询；第二轮先打印含历史的改写提示，再打印模拟的独立查询。回答提示中可以同时看到历史消息和资料正文。两轮结束后 `demo` 会话中有四条消息：两条用户消息和两条回答。
+1. **读取会话历史**：`conversation.invoke(...)` 从 `config` 中取得 `session_id`，通过 `get_history` 找到对应的历史对象，并将历史消息注入 `chat_history`。本例首次使用的 `demo` 会话为空。
+2. **处理检索问题**：空历史时，`history_retriever` 直接把当前问题交给 `retriever`；有历史时，改写提示词将历史与当前追问一起交给模型，生成独立查询后再检索。例如：
+   - 历史：什么是任务分解？
+   - 当前问题：它有什么好处？
+   - 改写后的检索问题：任务分解有什么好处？
+
+   历史会影响检索问题的改写，但检索器通常只收到改写后的查询，不会直接收到整段对话历史。普通 Retriever 只负责根据查询返回文档，不负责保存历史。
+3. **组织回答**：Retriever 返回 `Document` 列表，检索问答链将其作为 `context` 交给 `answer_chain`。回答提示词同时接收检索文档、对话历史和用户原始问题，模型据此生成 `answer`。
+4. **保存本轮消息**：调用成功后，`RunnableWithMessageHistory` 将当前问题和回答写入对应历史。下一轮使用相同 `session_id` 时即可读取。
+
+示例中，第一轮“什么是任务分解？”直接用于检索；第二轮会调用改写模型。示例中的模拟模型固定返回上述改写问题，真实模型的改写结果可能不同。回答阶段仍使用用户的原始追问，并同时收到历史和检索资料。
+
+`store` 和 `InMemoryChatMessageHistory` 仅将历史保存在当前进程中，程序退出后不会保留；`session_id` 只是会话查找键，不提供身份验证。示例两轮结束后保存了四条消息：两条用户消息和两条回答。使用真实模型时，带历史的轮次通常会分别调用模型进行问题改写和回答，需考虑增加的延迟与费用。
 
 #### 与 ConversationalRetrievalChain 的区别
 
