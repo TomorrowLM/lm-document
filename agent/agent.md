@@ -6557,8 +6557,9 @@ prompt = ChatPromptTemplate.from_template(
     "<context>\n{context}\n</context>\n问题：{input}"
 )
 model = ChatOpenAI(model="gpt-4o-mini")
-# 文档处理链组织上下文；检索问答链将检索和生成连接起来。
+# 文档回答链将检索到的文档放入提示词，并生成回答。
 document_chain = create_stuff_documents_chain(model, prompt)
+# 检索问答链先检索文档，再调用文档回答链。
 retrieval_chain = create_retrieval_chain(retriever, document_chain)
 response = retrieval_chain.invoke({"input": "猫的感官特点是什么？"})
 print(response["answer"])
@@ -6576,24 +6577,24 @@ print(response["answer"])
 - **聊天模型：`ChatOpenAI`**
     - **创建实例参数**
         - `model="gpt-4o-mini"`：选择聊天模型；需要配置可用的 OpenAI 密钥及相应模型权限。
-#### 2. 创建文档处理链
+#### 2. 创建文档回答链
 
-有了提示词和模型，就可以创建文档处理链。它负责将文档内容整理进提示词并生成回答，但不会自己查找文档。
+有了提示词和模型，就可以创建文档回答链。它负责将检索到的文档整理进提示词并生成回答，但不会自己检索文档。
 
-- **文档处理链：`create_stuff_documents_chain()`**
+- **文档回答链：`create_stuff_documents_chain()`**
     - **创建实例参数**
         - `model`：生成回答的聊天模型；`prompt`：包含 `{context}` 的提示词模板。默认使用文档正文，将多个文档整理为文本后填入 `context`，再调用模型；默认输出为字符串。
     - **实例调用方法**
         - `document_chain.invoke({"context": docs, "input": question})`：可直接传入 `Document` 列表和问题；本例由下一个链负责传递，不必手动调用。
 #### 3. 连接检索与生成
 
-最后，把共同准备中的检索器与上一步的文档处理链连接起来：**收到问题后先检索，再将检索结果交给文档处理链生成回答。**
+最后，把共同准备中的检索器与上一步的文档回答链连接起来：**收到问题后由检索器查找相关文档，再交给文档回答链生成回答。**检索器负责单独检索；完整的检索问答链负责串起检索和回答。
 
 - **检索问答链：`create_retrieval_chain()`**
     - **创建实例参数**
-        - `retriever`：接收查询并返回文档的检索器；`document_chain`：接收文档和问题并生成回答的链。
+        - `retriever`：接收查询并返回文档的检索器；`document_chain`：接收检索文档和问题并生成回答的文档回答链。
     - **实例调用方法**
-        - `retrieval_chain.invoke({"input": question})`：本例使用的 Retriever 从 `input` 取得查询，链检索文档后调用文档处理链。返回字典中的 `context` 是文档列表，`answer` 是模型生成的回答。
+        - `retrieval_chain.invoke({"input": question})`：本例使用的 Retriever 从 `input` 取得查询，检索问答链先检索文档，再调用文档回答链。返回字典中的 `context` 是检索到的文档列表，`answer` 是模型生成的回答。
 
 ### 三、方式二：Agent 调用检索工具
 
@@ -7151,23 +7152,29 @@ print("保存的消息数：", len(store["demo"].messages))
 
 #### 与 ConversationalRetrievalChain 的区别
 
-`ConversationalRetrievalChain` 是旧版的对话检索问答链，将问题改写、文档检索和回答生成封装在一个对象中；上面的 `rag_chain` 则把历史感知检索链与回答链显式组合。二者用途相近，但输入、输出和历史管理方式并不完全相同。
+`ConversationalRetrievalChain` 是旧版对话检索问答链，将追问改写、文档检索和回答生成封装在一个对象中。迁移到显式组合时，通常需要三个部分：
 
-下面对比 PDF 问答示例中的 `conversation_chain` 与本节示例：
+1. `create_history_aware_retriever()`：有历史时结合历史改写当前问题，再调用 Retriever 检索；没有历史时直接检索。输出为 `Document` 列表。
+2. `create_stuff_documents_chain()`：将检索到的文档整理后填入回答提示词的 `{context}`，再调用模型生成答案。它实现的是“stuff”文档组合方式；旧链若使用其他文档组合链，不一定对应这个函数。
+3. `create_retrieval_chain()`：把检索链和回答链连接起来，形成完整的检索问答链。
+
+这三个部分负责检索和回答，**本身不负责按会话保存历史**。旧链由调用方通过 `chat_history` 传入历史；本节额外使用 `RunnableWithMessageHistory` 按 `session_id` 读取和更新历史。PDF 示例则由 Streamlit 会话状态手动读写。
+
+下面对比 PDF 问答示例中的 `conversation_chain` 与本节的显式组合：
 
 | 对比项 | PDF 示例：`conversation_chain` | 本节：`rag_chain` 与 `conversation` |
 | --- | --- | --- |
-| 创建方式 | `ConversationalRetrievalChain.from_llm()` 封装对话检索流程 | 分别创建历史感知检索链、回答链，再用 `create_retrieval_chain()` 组合 |
-| 当前问题 | 调用时使用 `question` | 调用时使用 `input` |
-| 对话历史 | 调用方从 Streamlit 会话状态读取并通过 `chat_history` 传入 | 外层 `RunnableWithMessageHistory` 根据 `session_id` 读取并注入 `chat_history` |
-| 检索文档 | 设置 `return_source_documents=True` 后，通过 `source_documents` 获取 | 从 `context` 获取 `Document` 列表 |
-| 保存历史 | PDF 示例在调用成功后手动更新 Streamlit 会话状态 | 外层历史包装器在调用成功后更新历史对象 |
+| 创建方式 | `ConversationalRetrievalChain.from_llm()` 封装问题改写、检索和文档回答流程 | `create_history_aware_retriever()` 负责改写和检索，`create_stuff_documents_chain()` 负责回答，再由 `create_retrieval_chain()` 连接 |
+| 当前问题 | 输入键为 `question` | 输入键为 `input` |
+| 对话历史 | 调用方从 Streamlit 会话状态读取，按旧链要求的格式通过 `chat_history` 传入 | `RunnableWithMessageHistory` 根据 `session_id` 读取历史并注入 `chat_history` |
+| 检索文档 | 设置 `return_source_documents=True` 后从 `source_documents` 获取 | 从 `context` 获取 `Document` 列表 |
+| 保存历史 | PDF 示例在调用后手动更新 Streamlit 会话状态 | `RunnableWithMessageHistory` 在成功调用后更新历史对象 |
 
-因此，本节的 `rag_chain` 负责检索和回答，外层的 `conversation` 才负责按会话读取和保存历史；不能仅将 `conversation_chain` 改名为 `rag_chain` 就直接替换。
+因此，显式组合中 `rag_chain` 负责改写问题、检索和回答，外层 `conversation` 负责按会话读取和保存历史。不能只把旧链改名为 `rag_chain` 来替换；还要适配输入键、历史格式、输出字段和历史存储方式。
 
-两种链也可能使用不同的回答问题：本节回答提示词使用用户原始的 `{input}`；PDF 示例所用旧链在本地默认配置 `rephrase_question=True` 下，回答阶段使用改写后的问题。具体行为取决于链和提示词配置。
+回答阶段使用哪个问题也可能不同：本节回答提示词使用用户原始的 `{input}`；PDF 示例的旧链在默认 `rephrase_question=True` 时使用改写后的问题。应按链的配置和提示词确认实际行为。
 
-PDF 示例位于 [pdf_search.py](../../lm-ai-future/study/day10-langchian-rag/pdf-search/pdf_search.py)。本地 `langchain-classic 1.0.8` 将 `ConversationalRetrievalChain` 标记为弃用，适合用于理解和维护已有代码；迁移时应按项目实际版本和需求核对接口。参考：[ConversationalRetrievalChain API](https://reference.langchain.com/python/langchain-classic/chains/conversational_retrieval/base/ConversationalRetrievalChain)。
+PDF 示例位于 [pdf_search.py](../../lm-ai-future/study/day10-langchian-rag/pdf-search/pdf_search.py)。本地 `langchain-classic 1.0.8` 将 `ConversationalRetrievalChain` 标记为弃用。该旧链仍可用于理解和维护已有代码；新代码可采用上述显式组合，并根据需要单独选择历史管理方案。参考：[ConversationalRetrievalChain API](https://reference.langchain.com/python/langchain-classic/chains/conversational_retrieval/base/ConversationalRetrievalChain)。
 
 #### 使用边界
 
