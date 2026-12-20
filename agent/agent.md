@@ -707,6 +707,36 @@ d = {"a": 1, "b": 2}
 
 列表和字典都保存对象引用，而不是对象本身。
 
+### 集合（set）
+
+集合用于保存**不重复的元素**，不保证迭代顺序；元素必须可哈希。普通集合可用 `{元素, ...}` 创建，空集合要用 `set()`，因为单独的 `{}` 表示空字典。
+
+#### 集合推导式
+
+集合推导式按“表达式 + `for`”生成集合，重复结果会自动合并：
+
+```python
+values = ["pdf", "api", "pdf"]
+unique_values = {value for value in values}
+# {'pdf', 'api'}，集合显示顺序不保证
+```
+
+PDF Search 中也用集合推导式提取并去重文档来源，再用 `sorted()` 排序：
+
+```python
+# 假设 result 是检索问答链的返回值，context 是检索到的 Document 列表。
+sources = sorted(
+    {
+        str(document.metadata.get("source") or "未知来源")
+        for document in result["context"]
+    }
+)
+```
+
+- `{表达式 for 变量 in 可迭代对象}`：这是集合推导式；这里按来源字符串去重。
+- `{键表达式: 值表达式 for 变量 in 可迭代对象}`：有冒号才是字典推导式。
+- `sorted(集合)`：返回新的排序列表；它不会改变集合本身。
+
 ## 标准库与数据交换
 
 ### json
@@ -1374,7 +1404,7 @@ Python 的内存管理由引用计数和循环垃圾回收协同完成：引用�
 #### 异步的适用场景与限制
 
 - **适用场景**：需要同时等待大量网络或其他 I/O 操作，例如并发请求多个服务。
-- **与线程的关系**：异步不等于多线程；多个异步任务可以由同一线程中的事件循环协调。
+- **与线程的关系**：异步不等于多线程；多个异步任务可以由同一线程中的事件循环协调。线程和同步锁见后文“多线程与同步”。
 - **计算密集型工作**：异步不会自动加快 CPU 密集型计算。
 - **阻塞操作**：同步网络调用、普通文件操作或 `time.sleep()` 放入异步函数后仍可能阻塞事件循环。
 
@@ -1560,7 +1590,7 @@ asyncio.run(main())
 
 #### 阻塞操作的影响
 
-在事件循环所在的线程中直接调用 `time.sleep()`、同步网络请求或执行长时间计算，会妨碍该线程中的其他任务及时运行。优先使用异步 I/O 接口；必要时可用 `asyncio.to_thread(func, *args)` 将阻塞 I/O 放到线程中，CPU 密集工作可考虑进程池。
+在事件循环所在的线程中直接调用 `time.sleep()`、同步网络请求或执行长时间计算，会妨碍该线程中的其他任务及时运行。优先使用异步 I/O 接口；同步阻塞操作可交给线程执行，具体见后文“多线程与同步”。CPU 密集工作可考虑进程池。
 
 
 ### 4. 异步迭代
@@ -1743,6 +1773,117 @@ async def page():
 - [MDN：使用服务器发送事件](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
 - [sse-starlette 项目文档](https://github.com/sysid/sse-starlette)
 
+
+## 多线程与同步
+
+**线程**是进程中的执行路径。同一进程里的线程可以同时推进，并共享进程内的对象；因此多个线程同时读写同一份可变数据时，结果可能取决于执行顺序。多个线程竞争并修改共享状态造成的问题称为**竞态条件**。
+
+异步任务通常由同一个事件循环线程协调；多线程则涉及多个操作系统线程。两者都能让多个工作交错执行，但同步方式不同。Python 3.11 的 CPython 通常受 GIL 限制，不适合用线程加速纯 Python 的 CPU 密集计算；线程更适合处理 I/O 等待。具体实现见[Python 3.11 threading 文档](https://docs.python.org/3.11/library/threading.html)。
+
+### 1. 用 `threading.Lock` 保护共享状态
+
+`threading.Lock` 是互斥锁，用来保护一段需要独占访问共享状态的代码；这段代码也称为**临界区**。同一时刻只有一个线程能持有这把锁，其他线程会等待。
+
+```python
+from threading import Lock
+
+counter_lock = Lock()
+counter = 0
+
+
+def increment():
+    global counter
+    with counter_lock:
+        # 读取、修改共享值的操作放在同一个临界区里。
+        counter += 1
+```
+
+- **创建实例参数**
+  - `Lock()`：不需要参数；新锁初始为未锁定状态。
+- **实例调用方法**
+  - `with counter_lock:`：进入代码块时获取锁；离开代码块时自动释放，即使代码块抛出异常也会释放。
+  - `counter_lock.acquire(blocking=True, timeout=-1)`：显式获取锁。默认等待到获取成功，成功时返回 `True`；只有在需要非阻塞或限时等待时才需传入参数。
+  - `counter_lock.release()`：释放已获取的锁；锁未锁定时调用会抛出 `RuntimeError`。通常用 `with` 自动管理，避免忘记释放。
+  - `counter_lock.locked()`：返回锁当前是否已锁定的布尔值；通常用于观察或调试，不应代替获取锁来保护共享状态。
+
+锁只保护进入临界区的操作；若其他代码绕过同一把锁修改 `counter`，共享状态仍可能发生竞态。临界区应尽量短，避免在线程持锁期间执行慢速 I/O。
+
+### 2. `Lock` 与 `RLock`
+
+`threading.RLock` 是可重入锁：同一线程持有它时，可以再次获取它；每次获取都要对应一次释放。普通 `Lock` 不允许同一线程在未释放前再次获取。只有当嵌套调用确实会重复获取同一把锁时，才需要 `RLock`；否则使用 `Lock` 更简单。
+
+项目代码中也可以看到 `RLock` 用于保护会话历史字典的创建和读取。它和 `Lock` 一样，支持 `with` 管理；主要区别是同一线程能否重复进入。
+
+### 3. 用锁保护首次初始化
+
+多个线程同时检查共享变量并创建对象时，如果没有同步，可能都判断对象尚未创建，然后重复构建。下面用双重检查避免重复初始化：
+
+```python
+from threading import Lock
+
+_service = None
+_service_lock = Lock()
+
+
+def create_service():
+    # 用一个轻量对象代替实际的服务构建过程。
+    return object()
+
+
+def get_service():
+    global _service
+    if _service is None:
+        with _service_lock:
+            # 其他线程可能已在等待期间完成初始化，因此进入锁后再检查。
+            if _service is None:
+                _service = create_service()
+    return _service
+```
+
+- 外层 `if` 是快速路径：对象已存在时直接返回，不必每次请求都竞争锁。
+- 多个首次请求同时到来时，只有一个线程先取得锁并创建对象；其他线程在 `with` 处等待。
+- 内层 `if` 是必要的：等待线程进入锁时再次检查，避免重复创建。
+- `with` 离开时自动释放锁，等待线程随后进入并复用已创建的对象。
+
+这类模式只保证当前进程内的线程同步。多个工作进程各自有独立内存和锁，无法通过该锁共享同一个服务实例。
+
+### 4. 线程锁与异步锁
+
+| 锁 | 保护对象 | 使用方式 | 线程安全范围 |
+|---|---|---|---|
+| `threading.Lock` | 多个操作系统线程共享的数据 | `with lock:` | 用于线程同步；等待获取时会阻塞当前线程 |
+| `threading.RLock` | 同一线程可能嵌套获取的共享状态 | `with lock:` | 用于线程同步，可重入 |
+| `asyncio.Lock` | 同一事件循环中的异步任务共享的数据 | `async with lock:` | 不是线程锁，不能用来协调不同操作系统线程 |
+
+不要在异步处理函数里等待一个可能被其他线程持有的 `threading.Lock`：获取锁会阻塞事件循环所在的线程，其他异步任务也会被卡住。异步任务之间需要互斥时使用 `asyncio.Lock`；它的同步原语并非线程安全，不能代替 `threading.Lock`。详情见 [Python 3.11 asyncio 并发与多线程说明](https://docs.python.org/3.11/library/asyncio-dev.html)。
+
+### 5. 用 `asyncio.to_thread()` 执行同步阻塞操作
+
+`asyncio.to_thread()` 把同步函数放到单独的线程执行，并返回一个可等待的协程；`await` 后得到同步函数的返回值。它适合文件读写或同步网络调用等 I/O 密集操作，避免这些操作阻塞事件循环。
+
+```python
+import asyncio
+import time
+
+
+def blocking_io():
+    time.sleep(0.1)  # 模拟同步阻塞 I/O
+    return "操作完成"
+
+
+async def main():
+    result = await asyncio.to_thread(blocking_io)
+    print(result)
+
+
+asyncio.run(main())
+```
+
+- **调用形式**：`asyncio.to_thread(func, /, *args, **kwargs)`；`func` 是要在线程中运行的同步函数，其余位置和关键字参数会传给该函数。
+- **返回值**：返回协程；等待它会得到 `func` 的结果或异常。
+- **限制**：在常规 CPython 中，受 GIL 影响，它通常用于 I/O 密集工作，不会自动加速纯 Python 的 CPU 密集计算。CPU 密集任务可考虑进程池。
+
+更多细节见 [Python 3.11 Coroutines and Tasks：Running in Threads](https://docs.python.org/3.11/library/asyncio-task.html) 和 [threading 文档](https://docs.python.org/3.11/library/threading.html)。
 
 ## 使用 uv 搭建和运行 Python 项目
 
