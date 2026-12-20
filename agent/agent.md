@@ -1382,228 +1382,142 @@ Python 的内存管理由引用计数和循环垃圾回收协同完成：引用�
 
 ## 异步与事件循环
 
-本节以 Python 3.11 的 `asyncio` 为例，从等待操作开始，介绍协程、并发任务和异步迭代，最后用 SSE 展示数据如何逐段发送到网页。
+### 1. 为什么需要异步
 
-### 1. 认识异步
+同步程序通常等一个操作完成后才继续；异步程序可以在等待网络等 I/O 结果时，先运行其他已安排的工作。
 
-#### 为什么程序需要等待
+| 场景 | 第一个请求等待时 | 第二个已安排的请求 |
+|---|---|---|
+| 同步顺序执行 | 当前流程停在第一个请求 | 等第一个完成后才开始 |
+| 异步并发执行 | 当前任务可以暂停 | 有机会先运行 |
 
-程序请求网络、查询数据库或读取文件时，常常要等待输入输出（I/O）完成。例如，发送请求后，需要等待服务器返回结果；这段时间程序并不一定在持续计算。
+这里的“并发”表示多个任务在一段时间内交替推进，不等于它们同时使用多个 CPU 核心。常见 asyncio 程序由一个事件循环线程协调任务，适合同时等待多个 I/O 操作；它不会自动加快纯 Python 的 CPU 密集计算。
 
-#### 同步与异步有什么区别
+### 2. 协程与 `await`
 
-以两个网络请求为例：
+用 `async def` 定义的是协程函数。调用协程函数会得到一个协程对象，但函数体此时还没有执行。
 
-| 执行方式 | 第一个请求等待响应时 | 第二个请求何时开始 |
-| --- | --- | --- |
-| 同步顺序执行 | 当前执行流程等待第一个请求返回 | 第一个请求结束后 |
-| 异步并发执行 | 当前任务可以暂停，让已安排的其他任务运行 | 如果已提前安排，可以在第一个请求等待时开始 |
+在协程中写 `await coro()`，表示当前 Task 开始运行并等待这个协程，直到取得它的结果：
 
-**并发**指多个任务在一段时间内交替推进，不要求它们在同一时刻同时运行。仅把函数写成 `async def` 或使用一次 `await`，不会自动创建其他任务。
-
-#### 异步的适用场景与限制
-
-- **适用场景**：需要同时等待大量网络或其他 I/O 操作，例如并发请求多个服务。
-- **与线程的关系**：异步不等于多线程；多个异步任务可以由同一线程中的事件循环协调。线程和同步锁见后文“多线程与同步”。
-- **计算密集型工作**：异步不会自动加快 CPU 密集型计算。
-- **阻塞操作**：同步网络调用、普通文件操作或 `time.sleep()` 放入异步函数后仍可能阻塞事件循环。
-
-### 2. 协程：定义、运行与等待
-
-#### 协程函数与协程对象
-
-**协程**是可以在等待时暂停、稍后继续执行的程序单元。使用 `async def` 定义、且函数体中不含 `yield` 的函数称为协程函数。
-
-调用协程函数会得到一个**协程对象**，但不会立即执行函数体。例如，`say_hello()` 创建一个对象；需要运行或等待这个对象，才会执行其中的代码。
-
-#### 运行入口协程：asyncio.run()
-
-在普通 Python 脚本中，`asyncio.run(coro)` 可以运行入口协程：它接收协程对象，创建并管理事件循环，等协程结束后返回结果并关闭循环。
-
-```python
-import asyncio
-
-
-async def say_hello():
-    print("你好")
-    return "完成"
-
-
-coro = say_hello()  # 创建协程对象，还没有打印
-print("协程对象已创建")
-result = asyncio.run(coro)  # 运行协程，等待结束并取得返回值
-print(result)
-```
-
-输出：
-
-```text
-协程对象已创建
-你好
-完成
-```
-
-`asyncio.run()` 通常放在脚本入口；同一线程已经有运行中的事件循环时不能再次调用。协程对象如果既未运行、也未安排，Python 可能提示 `coroutine was never awaited`；一个已完成的协程对象不能再次运行，需要重新调用函数创建。
-
-#### 等待协程完成：await
-
-在协程函数内部，可以用 `await` 运行并等待另一个协程。**当前流程中 `await` 后面的语句，要等被等待的操作完成后才会执行。**
+- 如果结果还没准备好，当前 Task 会暂时挂起；事件循环可以运行其他已安排的 Task。
+- `await` 不会创建独立 Task；协程仍在当前 Task 中运行。
 
 ```python
 import asyncio
 
 
 async def get_answer():
-    await asyncio.sleep(0.1)  # 模拟等待异步操作
+    await asyncio.sleep(0.1)  # 模拟异步等待，不阻塞事件循环
     return "天空通常呈蓝色"
 
 
 async def main():
-    answer = await get_answer()  # 等待返回值
-    print(answer)  # get_answer 完成后才执行
+    answer = await get_answer()
+    print(answer)
 
 
 asyncio.run(main())
 ```
 
-`get_answer()` 创建协程对象，`await` 等待它完成并得到返回的字符串。能够放在 `await` 后面的对象统称**可等待对象**；协程对象是其中一种，下一节的 `Task` 也是。普通字符串不能直接 `await`。
+- `await get_answer()`：等待协程完成，并取得它返回的字符串。
+- `asyncio.sleep(0.1)`：异步等待约 0.1 秒；当前任务暂停时，其他已安排的任务可以运行。
+- `asyncio.run(main())`：在普通脚本入口运行最外层协程，并管理事件循环。已有运行中事件循环的环境（例如 FastAPI 请求处理函数）不应再次调用它。
 
-`asyncio.sleep(delay)` 用于模拟非阻塞等待，`delay` 以秒为单位；默认等待完成后返回 `None`。当等待使当前任务实际暂停时，其他**已经安排**的任务可能运行；如果结果已经就绪，`await` 也可能立即继续，不一定发生切换。直接 `await` 不会自动创建其他独立任务。
+顺序写 `await work("A")` 再写 `await work("B")`，表示 B 要等 A 完成后才开始。不过 A 等待期间，事件循环仍可以运行其他已经安排的任务。
 
-#### 示例：依次等待两个协程
+### 3. 事件循环与任务交替
 
-下面先等 A 完成，再调用 B。这里没有提前安排 B，因此 A 等待期间 B 不会开始：
+**只有被安排成独立 Task，协程才会作为单独任务进入事件循环的可运行队列。**常见方式有：
+
+- `asyncio.create_task(coro)`：创建一个独立 Task 并安排它运行。
+- `await asyncio.gather(coro_a(), coro_b())`：把传入的协程安排成 Task，并等待它们全部完成；如果传入的是已有 Task，则等待这些 Task。
+- `asyncio.TaskGroup.create_task(coro)`：在 `async with asyncio.TaskGroup() as group:` 代码块中创建并安排 Task；`TaskGroup` 在代码块结束时等待其 Task 完成。`TaskGroup` 从 Python 3.11 起提供。
+
+直接 `await coro()` 不会创建独立 Task；协程在当前 Task 中运行和等待。
+
+独立 Task 进入事件循环后的流程是：
+
+1. Task 可运行时，事件循环从可运行队列中取出它并运行。
+2. Task 遇到尚未完成的 `await` 时暂停；事件循环可以转去运行其他已安排的 Task。
+3. 等待的操作就绪后，暂停的 Task 重新变为可运行，等待事件循环再次调度。
+
+![Python asyncio 事件循环架构图](img/python/asyncio-event-loop.svg)
+
+下面只定义一次 A、B，后面三种写法都复用它们：
 
 ```python
 import asyncio
 
 
-async def work(name, delay):
-    print(f"{name}：开始")
-    await asyncio.sleep(delay)
-    print(f"{name}：结束")
+async def task_a():
+    print("A：开始等待")
+    await asyncio.sleep(0.2)  # A 暂停时，事件循环可以运行其他已安排的 Task
+    print("A：等待结束")
+    return "A 完成"
 
 
-async def main():
-    await work("A", 2)  # A 结束后才执行下一行
-    await work("B", 1)
-
-
-asyncio.run(main())
+async def task_b():
+    print("B：运行")
+    return "B 完成"
 ```
 
-输出依次为 `A：开始`、`A：结束`、`B：开始`、`B：结束`；两次等待不重叠，理想耗时约三秒。若存在其他已安排的任务，它们仍可能在 A 或 B 等待时运行；本例只是没有安排它们。
+#### 三种安排与等待方式
 
-### 3. 事件循环与并发任务
+下面每段代码都写在 `async def main()` 中，每次选一种运行。
 
-#### 事件循环与任务是什么
+1. **先安排 A、B，再用 `gather()` 一起等待**
 
-**事件循环**负责协调异步工作：运行可以继续的任务，并在等待的操作就绪后安排任务恢复。**任务**（`asyncio.Task`）将协程安排给事件循环执行，使它可以与其他已安排的任务交替推进。
+   ```python
+   task_a_handle = asyncio.create_task(task_a())
+   task_b_handle = asyncio.create_task(task_b())
+   results = await asyncio.gather(task_a_handle, task_b_handle)
+   ```
 
-任务之间的切换通常发生在等待尚未完成、当前任务实际暂停时；`await` 不一定发生切换，并发也不表示一定在多个线程中同时执行。
+   A、B 都先安排好。A 等待时，事件循环可以运行 B；`gather()` 等两者完成后返回结果列表。
 
-#### 创建任务：asyncio.create_task()
+2. **先安排 A、B，再分别等待**
 
-`asyncio.create_task(coro)` 接收一个协程对象，将其安排为独立任务，并返回 `Task` 对象。应保留返回的任务引用，并在合适的时候等待它，以取得结果或处理异常；该函数必须在有正在运行的事件循环的线程中调用。
+   ```python
+   task_a_handle = asyncio.create_task(task_a())
+   task_b_handle = asyncio.create_task(task_b())
+   result_a = await task_a_handle
+   result_b = await task_b_handle
+   ```
 
-#### 示例：等待期间运行另一个已安排的任务
+   A、B 的交替方式与第 1 种相同。区别是 `main()` 先取得 A 的结果，再取得 B 的结果；不需要 `gather()`。本例的输出顺序是 `A：开始等待`、`B：运行`、`A：等待结束`。
 
-下面先安排 B，再直接 `await` A。`asyncio.Event` 是一个异步信号：`wait()` 等待信号，`set()` 发出信号。本例用信号确定执行顺序，不依赖计时，也不使用 `gather()`。
+3. **直接依次等待协程**
 
-```python
-import asyncio
+   ```python
+   result_a = await task_a()
+   result_b = await task_b()
+   ```
 
+   这两行本身没有提前安排独立的 A、B Task。A 完成后才会调用 B，因此输出顺序是 `A：开始等待`、`A：等待结束`、`B：运行`。
 
-async def work_a(ready):
-    print("A：等待 B 发信号")
-    await ready.wait()  # 信号尚未发出时，当前任务暂停
-    print("A：收到信号，结束")
+| 写法 | B 能否在 A 等待时运行 | 结果怎么取 |
+|---|---|---|
+| 先 `create_task()` 两个任务，再 `gather()` | 能 | 一次取得结果列表 |
+| 先 `create_task()` 两个任务，再分别 `await` | 能 | 分别取得两个结果 |
+| 直接依次 `await task_a()`、`await task_b()` | 不能；B 在 A 完成后才开始 | 分别取得两个结果 |
 
+关键是 B 何时被安排：前两种写法都在等待 A 前安排了 B；第三种要到 A 完成后才调用 B。`gather()` 不是交替执行的必要条件。
 
-async def work_b(ready):
-    print("B：运行并发信号")
-    ready.set()
+**判断是否会交替：**先看是否有多个 Task 已安排，再看当前 Task 是否遇到尚未完成的 `await`。两者都满足时，事件循环才有机会运行其他 Task。
 
+### 4. 阻塞操作
 
-async def main():
-    ready = asyncio.Event()
-    task_b = asyncio.create_task(work_b(ready))  # 提前安排 B
-    await work_a(ready)  # 当前流程等待 A 结束
-    print("main：A 已完成，继续执行")
-    await task_b  # 确认 B 结束，并处理可能的异常
+在协程里直接调用同步网络请求、`time.sleep()` 或其他耗时同步函数，会占住事件循环线程；这段时间里，其他异步任务也无法及时运行。
 
+**避免阻塞事件循环，可以按这个顺序处理：**
 
-asyncio.run(main())
-```
+1. **等待一段时间时**，用 `await asyncio.sleep(...)`，不要用 `time.sleep(...)`。前者挂起当前 Task，让事件循环继续运行其他任务；后者会停住整个事件循环线程。
+2. **等待网络或文件操作时**，优先使用库提供的异步 I/O 接口。操作未完成时，当前 Task 可以暂停，事件循环可继续调度其他任务。
+3. **只能使用同步阻塞接口时**，用 `asyncio.to_thread()` 把函数交给线程执行，避免它占住事件循环线程；详情见后文“多线程与同步”。
 
-输出：
+### 5. 异步迭代
 
-```text
-A：等待 B 发信号
-B：运行并发信号
-A：收到信号，结束
-main：A 已完成，继续执行
-```
-
-执行过程：
-
-1. `main()` 创建事件并安排 B；B 此时已安排，但不要求立即执行。
-2. `main()` 直接等待 A。A 运行到 `await ready.wait()`，因信号尚未发出而暂停。
-3. 事件循环运行已安排的 B。B 调用 `ready.set()` 发出信号并结束。
-4. A 恢复并结束，`await work_a(ready)` 才返回；随后 `main` 才打印并等待 B。
-
-因此，`await` 后面的语句不会提前执行，但其他已安排的任务可以在当前任务暂停时运行。这个例子中让 B 成为独立任务的是 `create_task()`，不是 `await`。
-
-#### 等待多个任务：asyncio.gather()
-
-当多个操作已经安排，需要等待它们全部完成时，可以使用 `asyncio.gather(*aws)`。它接收多个可等待对象；`await` 它后得到结果列表，结果顺序与传入顺序一致。
-
-```python
-import asyncio
-
-
-async def work(name, delay):
-    await asyncio.sleep(delay)
-    return name
-
-
-async def main():
-    task_a = asyncio.create_task(work("A", 2))
-    task_b = asyncio.create_task(work("B", 1))
-    results = await asyncio.gather(task_a, task_b)
-    print(results)  # 即使 B 先完成，结果仍按传入顺序排列
-
-
-asyncio.run(main())
-```
-
-本例输出 `['A', 'B']`，理想等待时间约两秒。`gather()` 也可接收协程对象并将其安排为任务；本例显式创建任务，是为了看清“安排”和“等待”的区别。默认情况下，一个操作的异常会传播给等待者，但不会因此自动取消其他已提交任务；`return_exceptions=True` 可把异常作为结果收集。
-
-#### 依次等待与并发任务的区别
-
-| 写法 | 执行方式 | A 等 2 秒、B 等 1 秒时的理想耗时 |
-| --- | --- | --- |
-| `await work("A", 2)`，再 `await work("B", 1)` | A 完成后才调用 B | 约 3 秒 |
-| 先用 `create_task()` 安排 A、B，再等待它们 | A 等待时，已安排的 B 可以运行 | 约 2 秒 |
-
-时间仅用于解释等待是否重叠；实际耗时受调度和运行环境影响。依次 `await` 时，其他**已经安排**的任务仍可以运行；上表第一行只是没有提前安排 B。
-
-#### 阻塞操作的影响
-
-在事件循环所在的线程中直接调用 `time.sleep()`、同步网络请求或执行长时间计算，会妨碍该线程中的其他任务及时运行。优先使用异步 I/O 接口；同步阻塞操作可交给线程执行，具体见后文“多线程与同步”。CPU 密集工作可考虑进程池。
-
-
-### 4. 异步迭代
-
-#### 为什么需要异步迭代
-
-假设聊天模型的回答会分两段到达：“天空”和“是蓝色的”。程序可以等两段全部到齐再显示，也可以收到一段就显示一段，让用户更早看到内容。
-
-**异步迭代**用于后一种逐项获取的过程：请求下一项数据，如果它还没准备好，就异步等待；拿到后处理，再请求下一项。等待期间，其他已安排的任务有机会运行。
-
-#### 示例：逐段产生并接收数据
-
-下面的例子使用 `asyncio.sleep()` 模拟等待，并不实际请求聊天模型。`produce()` 负责逐段提供文字，`main()` 负责逐段接收并打印。
+有些数据是逐段到达的，例如模型回复或网络数据流。异步迭代允许程序每次取一项；如果下一项还没准备好，当前任务可以等待。
 
 ```python
 import asyncio
@@ -1611,13 +1525,12 @@ import asyncio
 
 async def produce():
     for text in ("天空", "是蓝色的"):
-        await asyncio.sleep(0.5)  # 模拟等待下一段数据
-        yield text  # 产出一段后暂停，等待下一次取值
+        await asyncio.sleep(0.2)  # 模拟等待下一段数据
+        yield text
 
 
 async def main():
-    stream = produce()  # 创建异步生成器对象
-    async for chunk in stream:
+    async for chunk in produce():
         print(chunk, end="", flush=True)
     print()
 
@@ -1625,88 +1538,50 @@ async def main():
 asyncio.run(main())
 ```
 
-运行后，程序约每隔半秒显示一段，最后输出“天空是蓝色的”。数据从产生到显示的过程是：
+带有 `yield` 的 `async def` 会创建异步生成器。`async for` 每次请求下一项，并在需要时异步等待；它按顺序处理数据，不会自动为每一项创建独立任务。
 
-1. `produce()` 创建异步生成器对象 `stream`；这时 `produce` 的函数体还没有开始执行。
-2. `async for` 请求第一项，`produce` 开始执行：先等待半秒，再通过 `yield text` 产出“天空”，并暂停在 `yield` 处。
-3. 循环体将“天空”交给 `print` 显示，然后 `async for` 请求下一项。
-4. `produce` 从上次暂停处继续，等待半秒后产出“是蓝色的”；循环体显示这一段。
-5. 再次请求时，`produce` 已经没有数据，`async for` 随之结束。
+异步迭代器协议的 `__aiter__()` 和 `__anext__()` 是 `async for` 背后的接口。日常使用通常直接写 `async for`；理解或实现异步迭代器时，再查看这两个方法。
 
-#### 异步迭代器
+#### 原理示例：手动取出异步迭代器的每一项
 
-##### 什么是异步迭代器
-
-**异步迭代器**是能够逐项提供数据的对象；获取下一项时可以异步等待。它适合数据需要逐段获取的场景。
-
-**异步生成器对象是一种异步迭代器**：上例中的 `stream` 就是通过调用 `produce()` 得到的异步生成器对象，因此可以用 `async for` 接收其中的数据。异步迭代器也可以通过其他方式实现，并不一定都是异步生成器。
-
-##### 异步迭代器如何取值
-
-异步迭代器通过以下接口提供数据，平时不必手动调用：
-
-- **`__aiter__()`**：返回异步迭代器。能够提供异步迭代器的对象称为**异步可迭代对象**；本例中 `stream.__aiter__()` 返回 `stream` 自身。
-- **`__anext__()`**：返回一个可等待对象。等待它后得到下一项数据；没有更多数据时会发出 `StopAsyncIteration`。
-
-#### 用 async for 接收数据
-
-`async for` 通过异步迭代器的 `__anext__()` 获取下一项，但调用后还需要等待：
-
-1. 调用 `__anext__()`，得到一个可等待对象。
-2. 等待这个对象完成，取得下一项数据。
-3. 将数据交给循环体处理，再重复取值；没有更多数据时结束循环。
-
-例如，前面完整示例中的循环：
+下面用手动调用 `__aiter__()` 和 `__anext__()` 的方式，展示 `async for` 背后的基本流程。它和上面的 `async for` 示例作用相同，日常代码仍建议使用 `async for`。
 
 ```python
-async for chunk in stream:
-    print(chunk, end="", flush=True)
+import asyncio
+
+
+async def produce():
+    for text in ("天空", "是蓝色的"):
+        await asyncio.sleep(0.2)  # 模拟等待下一段数据
+        yield text
+
+
+async def main():
+    iterator = produce().__aiter__()
+    while True:
+        try:
+            chunk = await iterator.__anext__()  # 等待并取出下一项
+        except StopAsyncIteration:
+            break  # 没有下一项时，异步迭代结束
+        print(chunk, end="", flush=True)
+    print()
+
+
+asyncio.run(main())
 ```
 
-可以粗略理解为下面的过程。这个片段应放在前面示例的 `main()` 中，替代原来的 `async for`；`stream` 仍由 `produce()` 创建：
+- `produce().__aiter__()`：取得异步迭代器；这里返回由 `produce()` 创建的异步生成器对象。
+- `iterator.__anext__()`：请求下一项，返回可等待对象；`await` 后得到该项。
+- `StopAsyncIteration`：表示没有更多数据，`async for` 会自动处理这个结束信号。
 
-```python
-iterator = stream.__aiter__()
+### 6. SSE 应用示例
 
-while True:
-    try:
-        chunk = await iterator.__anext__()  # 等待并获取下一项
-    except StopAsyncIteration:
-        break
-
-    print(chunk, end="", flush=True)
-```
-
-这里省略了 Python 查找特殊方法等细节，仅用于理解过程；正常使用时写 `async for` 即可。**关键是：调用 `__anext__()` 先得到可等待对象，等待它完成后才得到实际数据。**
-
-- **等待**：如果下一项尚未就绪，当前任务可以暂停，其他已经安排的任务有机会运行；如果数据已就绪，也可能立即继续。
-- **顺序处理**：循环体等当前这一项到达后才执行，处理完这一项后才请求下一项；`async for` 不会自动为每项创建任务。
-- **并发处理**：需要同时处理多项数据时，应显式安排任务，并考虑并发数量、异常和结果顺序。循环体中的同步阻塞操作仍会阻塞事件循环。
-
-### 5. 应用：通过 SSE 发送流式数据
-
-#### SSE 的概念与工作方式
-
-SSE（Server-Sent Events，服务器发送事件）通过 HTTP 连接由服务器向客户端持续发送文本事件，适合展示任务进度或分段输出。异步生成器负责在 Python 中逐项产生数据，SSE 规定数据如何通过 HTTP 发送；两者可以结合使用。
-
-SSE 响应的媒体类型为 `text/event-stream`；一个事件可包含 `data` 字段，空行表示事件结束：
-
-```text
-data: 你好
-
-data: 世界
-
-```
-
-#### 用 FastAPI 发送事件
-
-下面的完整服务同时提供页面和事件接口。`EventSourceResponse` 接收异步生成器，将其产出的字典编码成 SSE；`data` 是事件数据。运行前安装 `fastapi`、`uvicorn` 和 `sse-starlette`。
+SSE（Server-Sent Events，服务器发送事件）规定服务器怎样通过 HTTP 持续发送事件。异步生成器可以逐个产出事件，`EventSourceResponse` 负责把它们编码成 SSE 响应。
 
 ```python
 import asyncio
 
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
 from sse_starlette.sse import EventSourceResponse
 
 app = FastAPI()
@@ -1714,65 +1589,39 @@ app = FastAPI()
 
 async def event_generator():
     for text in ("天空", "是蓝色的"):
-        await asyncio.sleep(0.5)
-        yield {"data": text}  # 一次 yield 产生一个 SSE 事件
+        await asyncio.sleep(0.5)  # 模拟模型逐段生成
+        yield {"data": text}  # 每次产出一个 SSE 事件
 
 
 @app.get("/events")
 async def events():
     return EventSourceResponse(event_generator())
-
-
-@app.get("/", response_class=HTMLResponse)
-async def page():
-    return """
-    <pre id="output"></pre>
-    <button id="stop">停止接收</button>
-    <script>
-      const source = new EventSource('/events');
-      source.onmessage = (event) => {
-        document.getElementById('output').textContent += event.data;
-      };
-      document.getElementById('stop').onclick = () => source.close();
-    </script>
-    """
 ```
 
-将代码保存为 `sse_app.py`，在该文件所在目录运行 `uvicorn sse_app:app`，再打开 `http://127.0.0.1:8000/`。页面与 `/events` 同源，可看到两段文字依次出现。服务端生成器结束后，浏览器的 `EventSource` 可能自动重连，因此示例可能重复显示；点击“停止接收”调用 `close()` 可停止重连。
+浏览器可以用 `EventSource` 接收默认 `message` 事件：
 
-#### 浏览器接收与关闭连接
+```javascript
+const source = new EventSource('/events');
+source.onmessage = (event) => console.log(event.data);
+// 不再接收时调用 source.close()；否则浏览器可能自动重连。
+```
 
-- **建立连接**：`new EventSource(url)` 以给定 URL 建立事件流连接，返回 `EventSource` 实例；本例使用同源相对路径 `/events`。
-- **接收事件**：`source.onmessage = handler` 为默认 `message` 事件设置处理函数；处理函数接收事件对象，文本位于 `event.data`，不需要返回值。
-- **关闭连接**：`source.close()` 不接收参数，关闭连接并停止自动重连。
-- **使用限制**：跨源页面访问时，服务端需要配置允许该来源的 CORS；自定义请求头或使用其他 HTTP 方法时，应选择支持所需能力的客户端。
+### 7. 不同环境中的运行方式
 
-如果生成器持有需要释放的资源，可在 `try/finally` 中清理；客户端断连和任务取消的具体行为取决于服务器及响应库。
-
-### 6. 不同环境中的运行方式
-
-#### 普通 Python 脚本
-
-在入口处调用一次 `asyncio.run(main())`，由它创建和关闭事件循环。
-
-#### Jupyter 等交互环境
-
-如果当前环境支持顶层 `await`，可直接使用 `await main()`；已有运行中事件循环的线程不能再调用 `asyncio.run()`。具体支持情况取决于交互环境。
-
-#### FastAPI 等异步 Web 应用
-
-通常由 Uvicorn 等 ASGI 服务器管理事件循环并调用异步处理函数。ASGI 是 Python 异步 Web 应用与服务器之间的接口规范；在异步处理函数内直接 `await` 操作，不必再次调用 `asyncio.run()`。
+- **普通脚本**：在入口处调用一次 `asyncio.run(main())`。
+- **Jupyter 等交互环境**：若环境支持顶层 `await`，可以直接 `await main()`；不要在已有事件循环时再调用 `asyncio.run()`。
+- **FastAPI 等异步 Web 应用**：由 Uvicorn 等 ASGI 服务器管理事件循环；请求处理函数中直接 `await`，不再启动一个事件循环。
 
 ### 参考资料
 
-本节 Python 示例按本地 Python 3.11 行为核对；官方网页本次无法访问，FastAPI 和 `sse-starlette` 的具体版本兼容性待按实际安装版本核实。
+本节 asyncio 示例按 Python 3.11 编写；SSE 示例使用 FastAPI 和 `sse-starlette`。
 
 - [Python 3.11：协程和任务](https://docs.python.org/3.11/library/asyncio-task.html)
+- [Python 3.11：开发 asyncio 应用](https://docs.python.org/3.11/library/asyncio-dev.html)
 - [Python 3.11：运行 asyncio 程序](https://docs.python.org/3.11/library/asyncio-runner.html)
 - [Python 3.11：异步迭代器协议](https://docs.python.org/3.11/reference/datamodel.html#asynchronous-iterators)
 - [MDN：使用服务器发送事件](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
 - [sse-starlette 项目文档](https://github.com/sysid/sse-starlette)
-
 
 ## 多线程与同步
 

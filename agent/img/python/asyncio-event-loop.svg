@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="820" viewBox="0 0 1440 820" role="img" aria-labelledby="title desc">
+  <title id="title">Python asyncio 事件循环的工作方式</title>
+  <desc id="desc">图示事件循环线程中的当前 Task、可运行任务队列、事件循环调度器，以及异步 I/O 和计时器完成后唤醒 Task 的关系。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="strokeWidth">
+      <path d="M1,1 L11,6 L1,11 Z" fill="#526477" />
+    </marker>
+    <marker id="arrowBlue" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="strokeWidth">
+      <path d="M1,1 L11,6 L1,11 Z" fill="#2F78B7" />
+    </marker>
+    <marker id="arrowOrange" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="strokeWidth">
+      <path d="M1,1 L11,6 L1,11 Z" fill="#C77824" />
+    </marker>
+    <style>
+      text { font-family: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #263746; }
+      .title { font-size: 32px; font-weight: 700; }
+      .subtitle { font-size: 17px; fill: #586A79; }
+      .zone-title { font-size: 22px; font-weight: 700; }
+      .box-title { font-size: 19px; font-weight: 700; }
+      .body { font-size: 17px; }
+      .small { font-size: 15px; fill: #526477; }
+      .label { font-size: 15px; font-weight: 700; fill: #43576A; }
+      .edge { fill: none; stroke: #526477; stroke-width: 3; marker-end: url(#arrow); }
+      .edge-blue { fill: none; stroke: #2F78B7; stroke-width: 3; marker-end: url(#arrowBlue); }
+      .edge-orange { fill: none; stroke: #C77824; stroke-width: 3; marker-end: url(#arrowOrange); }
+    </style>
+  </defs>
+
+  <rect width="1440" height="820" fill="#FFFFFF" />
+  <text x="720" y="52" text-anchor="middle" class="title">Python asyncio：事件循环怎样调度任务</text>
+  <text x="720" y="84" text-anchor="middle" class="subtitle">Task 在同一个事件循环线程中轮流运行；等待 I/O 时暂停，结果就绪后再继续</text>
+
+  <!-- Event-loop thread -->
+  <rect x="30" y="125" width="920" height="635" rx="18" fill="#F4F8FC" stroke="#8799AA" stroke-width="2" stroke-dasharray="9 7" />
+  <text x="490" y="164" text-anchor="middle" class="zone-title">事件循环所在的线程（通常一个）</text>
+
+  <!-- Running task area -->
+  <rect x="65" y="215" width="300" height="365" rx="12" fill="#FFFFFF" stroke="#53697C" stroke-width="3" />
+  <rect x="65" y="215" width="300" height="58" rx="12" fill="#53697C" />
+  <path d="M65 261 H365" stroke="#53697C" stroke-width="20" />
+  <text x="215" y="252" text-anchor="middle" class="box-title" fill="#FFFFFF" style="fill:#FFFFFF">当前执行区</text>
+  <text x="215" y="304" text-anchor="middle" class="small">同一时刻只运行一个 Task</text>
+  <rect x="92" y="326" width="246" height="84" rx="9" fill="#FCE8D3" stroke="#C77824" stroke-width="2" />
+  <text x="215" y="357" text-anchor="middle" class="box-title">main()</text>
+  <text x="215" y="385" text-anchor="middle" class="small">安排 A、B，然后 await gather()</text>
+  <rect x="92" y="430" width="246" height="84" rx="9" fill="#DCECF9" stroke="#2F78B7" stroke-width="2" />
+  <text x="215" y="462" text-anchor="middle" class="box-title">Task A 或 Task B</text>
+  <text x="215" y="490" text-anchor="middle" class="small">运行到 await 未完成或结束</text>
+  <text x="215" y="548" text-anchor="middle" class="small">main 等 gather 完成后恢复</text>
+
+  <!-- Event loop scheduler -->
+  <circle cx="500" cy="438" r="88" fill="#FFFFFF" stroke="#53697C" stroke-width="4" />
+  <text x="500" y="425" text-anchor="middle" class="box-title">Event Loop</text>
+  <text x="500" y="455" text-anchor="middle" class="body">事件循环调度器</text>
+  <text x="500" y="481" text-anchor="middle" class="small">队列空时等待操作就绪</text>
+
+  <!-- Ready task queue -->
+  <rect x="650" y="220" width="265" height="330" rx="12" fill="#FFF8EF" stroke="#C77824" stroke-width="3" />
+  <rect x="650" y="220" width="265" height="63" rx="12" fill="#C77824" />
+  <path d="M650 270 H915" stroke="#C77824" stroke-width="20" />
+  <text x="782" y="260" text-anchor="middle" class="box-title" style="fill:#FFFFFF">可运行任务队列</text>
+  <rect x="682" y="311" width="201" height="66" rx="8" fill="#FFFFFF" stroke="#D9A46B" stroke-width="2" />
+  <text x="782" y="352" text-anchor="middle" class="box-title">Task A</text>
+  <rect x="682" y="396" width="201" height="66" rx="8" fill="#FFFFFF" stroke="#D9A46B" stroke-width="2" />
+  <text x="782" y="437" text-anchor="middle" class="box-title">Task B</text>
+
+  <!-- Pending asynchronous operations -->
+  <rect x="985" y="125" width="425" height="635" rx="18" fill="#FFF9F1" stroke="#C99B65" stroke-width="2" stroke-dasharray="9 7" />
+  <text x="1197" y="164" text-anchor="middle" class="zone-title">等待中的异步操作</text>
+  <rect x="1030" y="215" width="335" height="105" rx="10" fill="#FCE8D3" stroke="#C77824" stroke-width="2" />
+  <text x="1197" y="255" text-anchor="middle" class="box-title">网络 I/O</text>
+  <text x="1197" y="285" text-anchor="middle" class="small">例如等待服务器响应</text>
+  <rect x="1030" y="355" width="335" height="105" rx="10" fill="#FCE8D3" stroke="#C77824" stroke-width="2" />
+  <text x="1197" y="395" text-anchor="middle" class="box-title">计时器</text>
+  <text x="1197" y="425" text-anchor="middle" class="small">例如 await asyncio.sleep(...)</text>
+  <rect x="1030" y="510" width="335" height="145" rx="10" fill="#FFFFFF" stroke="#D9A46B" stroke-width="2" />
+  <text x="1197" y="542" text-anchor="middle" class="box-title">Task 暂停等待</text>
+  <text x="1197" y="574" text-anchor="middle" class="body">操作完成后通知事件循环</text>
+  <text x="1197" y="605" text-anchor="middle" class="body">唤醒 Task，重新放入队列</text>
+  <text x="1197" y="636" text-anchor="middle" class="small">等待不代表另起 Python 线程</text>
+
+  <!-- Flow arrows -->
+  <path d="M365 326 C450 200 565 195 650 311" class="edge-orange" />
+  <rect x="405" y="188" width="215" height="32" rx="6" fill="#FFFFFF" />
+  <text x="512" y="210" text-anchor="middle" class="label">1  create_task：安排 A、B</text>
+
+  <path d="M650 430 C620 430 606 430 590 430" class="edge" />
+  <rect x="590" y="389" width="58" height="28" rx="5" fill="#F4F8FC" />
+  <text x="619" y="409" text-anchor="middle" class="label">2 取出</text>
+
+  <path d="M412 438 C395 438 382 438 365 438" class="edge" />
+  <rect x="367" y="402" width="69" height="27" rx="5" fill="#F4F8FC" />
+  <text x="401" y="421" text-anchor="middle" class="label">3  运行</text>
+
+  <path d="M365 560 C570 575 820 585 1030 600" class="edge-blue" />
+  <rect x="485" y="548" width="332" height="32" rx="6" fill="#FFFFFF" />
+  <text x="651" y="570" text-anchor="middle" class="label">4  await 未完成：Task 暂停等待</text>
+
+  <path d="M1030 535 C990 535 950 505 915 500" class="edge-orange" />
+  <rect x="920" y="465" width="186" height="31" rx="6" fill="#FFFFFF" />
+  <text x="1013" y="487" text-anchor="middle" class="label">5  操作完成后入队</text>
+
+  <!-- Completion note -->
+  <rect x="65" y="625" width="850" height="84" rx="10" fill="#E7F3E9" stroke="#5B8B62" stroke-width="2" />
+  <text x="490" y="661" text-anchor="middle" class="box-title">Task A、B 都完成</text>
+  <text x="490" y="691" text-anchor="middle" class="body">gather() 恢复 main() 并返回结果，asyncio.run() 随后结束</text>
+</svg>
