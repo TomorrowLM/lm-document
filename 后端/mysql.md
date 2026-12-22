@@ -19,7 +19,7 @@
 
 ### 1.3 MySQL 服务端与客户端
 
-MySQL 服务端管理数据库，客户端连接服务端并发送操作请求。
+MySQL 采用**客户端-服务端**架构：服务端（`mysqld` 进程）管理数据，数据文件存在硬盘上，重启不丢；客户端通过网络连接服务端并发送操作请求，客户端本身不存数据。
 ```mermaid
 flowchart LR
     Client[客户端] --> Server[MySQL 服务端]
@@ -727,3 +727,685 @@ mysql -u restore_user -p school < school.sql
 - [视图](https://dev.mysql.com/doc/refman/8.0/en/views.html)、[触发器](https://dev.mysql.com/doc/refman/8.0/en/triggers.html)、[存储程序](https://dev.mysql.com/doc/refman/8.0/en/stored-programs-defining.html)
 - [mysqldump](https://dev.mysql.com/doc/refman/8.0/en/mysqldump.html)、[账户管理](https://dev.mysql.com/doc/refman/8.0/en/account-management-sql.html)
 - 原文已核对的 Oracle 官方手册：[ALTER TABLE](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/alter-table.html)、[分组汇总](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/group-by-modifiers.html)、[隐式提交](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/implicit-commit.html)、[mysqldump](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/mysqldump.html)、[日期时间类型](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/datetime.html)。
+
+---
+
+# PostgreSQL 学习笔记
+
+> 以 `lm-agent` 项目的匿名聊天持久化实现为蓝本，面向零基础读者，从概念到代码逐步讲解 PostgreSQL 的核心用法。示例代码基于 SQLAlchemy 2.x 异步 ORM + asyncpg 驱动，部分概念（引擎、会话、迁移）与 MySQL 篇有对应关系，可对照阅读。
+
+---
+
+## PG-1. PostgreSQL 是什么
+
+### 概念
+
+PostgreSQL（常简写为 PG）是一个**关系型数据库管理系统**。和 MySQL 一样采用**客户端-服务端**架构：
+
+```mermaid
+flowchart LR
+    Client[客户端<br/>psql / Python asyncpg] -->|网络连接| Server[PostgreSQL 服务端<br/>postgres 进程]
+    Server --> Disk[(硬盘<br/>PGDATA 目录)]
+```
+
+- **PostgreSQL 服务端**：一个常驻后台的进程（`postgres`），负责管理数据。数据文件存在硬盘上（`PGDATA` 目录），服务重启后数据仍在——和存在进程内存里不同，程序退出也不会丢失。
+- **客户端**：通过网络连接服务端发送 SQL。比如你用 `psql` 命令行、Python 代码里的 `asyncpg` 驱动，都是客户端。客户端本身不存数据。
+- **关系型**：数据以**表**的形式组织。每张表像一个 Excel 工作表：行是一条记录，列是一种属性。表之间通过外键建立关联——比如"这条消息属于哪个会话"。
+
+### 为什么聊天历史需要数据库
+
+在本次改动之前，PDF 聊天 Demo 把对话历史放在 Python 进程的内存里（`InMemoryChatHistoryStore`）。这有两个问题：
+
+1. **后端重启，历史丢失**——内存不是硬盘，进程退出后什么都没了。
+2. **多个进程不共享**——如果部署两个后端实例，每个实例有自己的内存，用户可能连到不同实例，看到不同历史。
+
+换成 PostgreSQL 后：数据写入硬盘，重启不丢；所有后端实例连同一个数据库，读写一致。
+
+### 表、行、列
+
+以本项目为例，三张表的关系：
+
+```
+users（用户）
+  │
+  │ 1 对 多
+  ▼
+conversations（会话）
+  │
+  │ 1 对 多
+  ▼
+messages（消息）
+```
+
+- `users` 表：一行 = 一个匿名访客。列：`id`、`anonymous_token_hash`、`created_at`、`last_seen_at`。
+- `conversations` 表：一行 = 一个聊天会话。列：`id`、`user_id`（指向 users 的某一行）、`title`、`updated_at`。
+- `messages` 表：一行 = 一条消息。列：`id`、`conversation_id`（指向 conversations 的某一行）、`role`、`content`、`sequence`。
+
+---
+
+## PG-2. 连接数据库：异步引擎与会话
+
+### 概念
+
+Python 程序不能直接和 PostgreSQL 对话，需要两层中间人：
+
+| 层级 | 本项目的包 | 职责 |
+|------|-----------|------|
+| **驱动** | `asyncpg` | 最底层，用 PostgreSQL 的网络协议收发数据 |
+| **ORM / 引擎** | SQLAlchemy | 在驱动之上，把 Python 对象翻译成 SQL，把查询结果翻译回 Python 对象 |
+
+- **Engine**（引擎）：管理数据库的物理连接。它内部有一个**连接池**——预先创建若干 TCP 连接并复用，避免每次查询都重新握手。
+- **Session**（会话）：不是一个网络连接，而是一个**工作单元**。你把要查、要改的对象告诉 Session，它攒到 `commit()` 时一起发送。如果出错，可以 `rollback()` 撤回。
+
+### 异步 vs 同步
+
+SQLAlchemy 同时支持同步和异步两种模式。本项目用异步，原因：
+
+- FastAPI 本身就是异步框架，同步数据库查询会阻塞整个事件循环，让其他请求排队等待。
+- `asyncpg` 是纯异步驱动，性能远高于同步驱动 `psycopg2`。
+
+异步和同步的 API 几乎一样，只是：
+- 同步：`create_engine` → `Session`
+- 异步：`create_async_engine` → `AsyncSession`，调用时加 `await`
+
+### 代码：`src/db/engine.py`
+
+```python
+# ① 创建异步引擎 —— 对应一个 PostgreSQL 服务器
+#    database_url 格式：postgresql+asyncpg://用户名:密码@主机:端口/数据库名
+_engine = create_async_engine(
+    settings.database_url,
+    pool_pre_ping=True,   # 取出连接前先检测是否存活
+    pool_size=5,          # 连接池最多保留 5 个连接
+)
+
+# ② 创建会话工厂 —— 不是 Session 本身，是"生产 Session 的工厂"
+#    expire_on_commit=False：commit 后对象仍然可读，不触发额外的数据库查询
+_session_factory = async_sessionmaker(
+    _engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+)
+
+# ③ FastAPI 依赖注入 —— 每个 HTTP 请求获取独立的 Session
+#    请求处理完自动关闭，不占用连接
+async def get_async_session():
+    session = _session_factory()   # 从工厂取出一个 Session
+    try:
+        yield session              # 交给路由函数使用
+    finally:
+        await session.close()      # 归还连接到池
+```
+
+> **关键理解**：`session.close()` 不是断开 TCP 连接，而是把连接**归还**给连接池。下次请求可以复用同一条 TCP 连接。
+
+---
+
+## PG-3. 定义表结构：ORM 模型
+
+### 概念
+
+ORM（Object-Relational Mapping，对象关系映射）让你用 Python 类来描述数据库表。一个类 = 一张表，一个属性 = 一列，一个实例 = 一行。
+
+SQLAlchemy 2.x 推荐用 `DeclarativeBase` + `Mapped` 类型注解的方式，比旧式的 `Column()` 写法更清晰。
+
+### 基类
+
+```python
+from sqlalchemy.orm import DeclarativeBase
+
+class Base(DeclarativeBase):
+    pass  # 所有模型都继承它，Alembic 通过它发现所有的表
+```
+
+### 字段类型对照
+
+| Python 类型注解 | SQLAlchemy 列类型 | PostgreSQL 列类型 | 用途 |
+|:--|:--|:--|:--|
+| `Mapped[str]` + `String(32)` | `String` | `VARCHAR(32)` | 短文本（ID、角色） |
+| `Mapped[str]` + `Text` | `Text` | `TEXT` | 长文本（消息内容） |
+| `Mapped[int]` + `Integer` | `Integer` | `INTEGER` | 整数（消息序号） |
+| `Mapped[datetime]` + `DateTime(timezone=True)` | `DateTime` | `TIMESTAMPTZ` | 带时区的时间戳 |
+| `Mapped[dict \| None]` + `JSON` | `JSON` | `JSONB` | 结构化数据（PDF 来源） |
+
+### 代码：`src/db/models.py`（User 模型）
+
+```python
+import uuid
+from datetime import datetime, timezone
+from sqlalchemy import String, DateTime
+from sqlalchemy.orm import Mapped, mapped_column
+
+def _uuid_pk() -> str:
+    """生成 32 位十六进制主键（无横杠的 UUID）"""
+    return uuid.uuid4().hex  # 例：'a1b2c3d4e5f6...'
+
+def _utcnow() -> datetime:
+    """返回当前 UTC 时间 —— 数据库里永远存 UTC，避免时区混乱"""
+    return datetime.now(timezone.utc)
+
+class User(Base):
+    __tablename__ = "users"  # 数据库里对应的表名
+
+    # 主键：唯一标识一行。default=_uuid_pk 表示插入时不传 ID 就自动生成
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid_pk)
+
+    # 匿名凭证的 SHA-256 哈希
+    # unique=True  → 全表唯一，重复插入会报错
+    # index=True   → 自动建索引，加速按哈希查找用户
+    # nullable=False → 不允许空值
+    anonymous_token_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, nullable=False, index=True
+    )
+
+    # 创建时间，插入时自动赋值为当前 UTC 时间
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    # 最近活动时间，更新用户时手动修改
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+```
+
+> **`String(32)` vs `String(64)` vs `Text`**：
+> - `String(n)` 存有上限的短文本，`n` 是最大字符数。适合 ID、哈希值等长度固定的数据。
+> - `Text` 存无上限的长文本，适合消息内容这种长度不可预测的数据。
+> - 在 PostgreSQL 里 `String` 和 `Text` 性能几乎一样，选哪个主要看语义。
+
+---
+
+## PG-4. 表之间的关系：外键与级联
+
+### 概念
+
+**外键**（Foreign Key）是关系型数据库的核心概念。它让一张表的一列指向另一张表的主键，从而建立"属于"关系。
+
+```text
+conversations.user_id → users.id
+messages.conversation_id → conversations.id
+```
+
+### 外键 vs relationship
+
+这是初学者最容易混淆的两个概念：
+
+| | `ForeignKey` | `relationship` |
+|---|---|---|
+| 属于 | **数据库层**（SQL 层面） | **Python 层**（ORM 层面） |
+| 作用 | 约束数据完整性：不能插入不存在的 user_id | 让你在 Python 里用 `user.conversations` 直接访问关联对象 |
+| 定义位置 | 在从表（多的一方） | 可以在主表和从表两边都定义 |
+
+简单说：`ForeignKey` 让数据库保证数据正确，`relationship` 让你写代码更方便。
+
+### 级联删除
+
+当一条 users 记录被删除时，它下属的 conversations 和 messages 应该一起删除。这通过 `ondelete="CASCADE"` 实现：
+
+```text
+删除 user → 自动删除该 user 的所有 conversations
+删除 conversation → 自动删除该 conversation 的所有 messages
+```
+
+级联删除在数据库层面执行（由 PostgreSQL 负责），不需要 Python 代码逐条删，效率很高。
+
+### 代码：Conversation 和 Message 的关系
+
+```python
+class Conversation(Base):
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid_pk)
+
+    # ★ ForeignKey：这列的值必须是 users 表中某行的 id
+    #    ondelete="CASCADE"：users 中的行被删 → 对应的 conversations 也删
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+
+    title: Mapped[str] = mapped_column(String(255), nullable=False, default="新会话")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    # ★ relationship：在 Python 里通过 conversation.user 拿到 User 对象
+    #    back_populates 和 User 模型里的 conversations 属性配对
+    user: Mapped["User"] = relationship("User", back_populates="conversations")
+
+    # ★ 一对多 + 级联：删除 conversation 时自动删除其 messages
+    #    order_by：每次访问 messages 时按 sequence 升序排列
+    messages: Mapped[list["Message"]] = relationship(
+        "Message",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        order_by="Message.sequence",
+    )
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid_pk)
+
+    # ForeignKey 指向 conversations 表
+    conversation_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+
+    role: Mapped[str] = mapped_column(String(16), nullable=False)   # "user" 或 "assistant"
+    content: Mapped[str] = mapped_column(Text, nullable=False)      # 消息文本
+    sources: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # PDF 来源（仅助手消息）
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)  # 消息在会话中的序号
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    # 反向关系
+    conversation: Mapped["Conversation"] = relationship("Conversation", back_populates="messages")
+```
+
+> **`cascade="all, delete-orphan"` vs `ondelete="CASCADE"`**：
+> - `ondelete="CASCADE"` 在**数据库**层面设置级联删除（DDL 中的 `ON DELETE CASCADE`）。
+> - `cascade="all, delete-orphan"` 在 **SQLAlchemy Session** 层面：当你在 Python 中从 `conversation.messages` 列表里移除一个 Message 对象，commit 时 SQLAlchemy 会发出 DELETE 语句。
+> - 两者配合使用：数据库层保证直接 SQL 删除也级联；ORM 层保证 Python 操作也级联。
+
+---
+
+## PG-5. 加速查询：索引与唯一约束
+
+### 概念
+
+**索引**就像书的目录。没有索引时，查"anonymous_token_hash 等于某个值的用户"需要逐行扫描全部用户——行数越多越慢。建了索引后，PostgreSQL 可以直接定位到匹配的行，速度从 O(n) 降到 O(log n)。
+
+代价：索引本身占用磁盘空间，插入和更新会稍慢（因为要同时更新索引）。所以只在**经常作为查询条件的列**上建索引。
+
+### 本项目用到的索引
+
+| 索引 | 类型 | 作用 |
+|------|------|------|
+| `users.anonymous_token_hash` | 单列唯一索引 | 每次请求都要"按 Cookie 哈希查用户"，这是最高频查询 |
+| `ix_conversations_user_updated` | 复合索引 `(user_id, updated_at)` | 会话列表接口按"某个用户的会话，按时间倒序"查询 |
+| `uq_message_seq` | 唯一约束 `(conversation_id, sequence)` | 保证同一个会话里不会有两个序号相同的消息 |
+
+### 代码
+
+```python
+# 单列索引：直接在 mapped_column 里设置 index=True
+anonymous_token_hash: Mapped[str] = mapped_column(
+    String(64), unique=True, nullable=False, index=True
+)
+
+# 复合索引：在 __table_args__ 里用 Index 对象
+class Conversation(Base):
+    __table_args__ = (
+        Index("ix_conversations_user_updated", "user_id", "updated_at"),
+    )
+
+# 唯一约束：在 __table_args__ 里用 UniqueConstraint
+class Message(Base):
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "sequence", name="uq_message_seq"),
+    )
+```
+
+> **唯一约束 vs 唯一索引**：功能上几乎一样（都保证值唯一）。`UniqueConstraint` 更偏"业务规则"语义，`Index(unique=True)` 更偏"性能优化"语义。本项目对 `anonymous_token_hash` 用了 `unique=True`（既是约束也是索引），对 `(conversation_id, sequence)` 用了 `UniqueConstraint`（强调业务规则——同一会话不能有重复序号）。
+
+### 验证索引是否生效
+
+连接 PostgreSQL 后可以用 `EXPLAIN` 查看查询是否使用索引：
+
+```sql
+EXPLAIN SELECT * FROM users WHERE anonymous_token_hash = 'abc123';
+-- 如果输出中有 "Index Scan" 或 "Index Only Scan"，说明索引生效
+-- 如果是 "Seq Scan"（顺序扫描），说明索引没建或查询没匹配到索引
+```
+
+---
+
+## PG-6. 存复杂数据：JSONB 字段
+
+### 概念
+
+PostgreSQL 有两种 JSON 类型：
+
+| | `json` | `jsonb` |
+|---|---|---|
+| 存储方式 | 原始文本，原样保存 | 二进制格式，解析后保存 |
+| 查询 | 每次查询都要重新解析，不能建索引 | 可建 GIN 索引，支持 `@>`、`->` 等高效查询 |
+| 写入 | 更快（不解析） | 稍慢（需要解析） |
+| 键顺序和空格 | 保留原始格式 | 不保留 |
+
+**项目中用 `JSON`（SQLAlchemy 类型）映射到 PostgreSQL 的 `JSONB`**，因为：
+- 写入频率低（每次对话只存一次来源），查询频率高。
+- 需要存的结构是 `{"items": ["source1.pdf", "source2.pdf"]}`，键和顺序不重要。
+
+### 场景：存 PDF 来源
+
+每条助手消息可能引用多个 PDF 来源。如果用关系型方式，需要额外建一张"消息-来源"关联表。用 JSONB 可以简单地把来源列表存为一个字段：
+
+```python
+# 模型定义
+sources: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+# 写入（Python dict 自动序列化为 JSONB）
+message.sources = {"items": ["chatgpt.pdf", "agents.pdf"]}
+
+# 读取（JSONB 自动反序列化为 Python dict）
+print(message.sources["items"])  # ['chatgpt.pdf', 'agents.pdf']
+```
+
+> **什么时候用 JSONB，什么时候用关联表？**
+> - JSONB 适合：结构简单、不需要跨行查询的数据（如来源列表、配置 JSON）。
+> - 关联表适合：需要做 JOIN 查询、需要外键约束的数据（如"消息属于哪个会话"）。
+> - 本项目对消息正文和来源的判断：来源只作为附带信息展示，不参与数据库查询，所以 JSONB 就够了。
+
+---
+
+## PG-7. 版本化管理表结构：Alembic 迁移
+
+### 概念
+
+**迁移**（Migration）是对数据库表结构的版本化管理。类比 Git：
+
+| Git | Alembic |
+|-----|---------|
+| 一个 commit = 一次文件快照 | 一个 migration = 一次表结构变更 |
+| `git log` 看变更历史 | `alembic history` 看迁移历史 |
+| `git reset` 回退 | `alembic downgrade` 回退 |
+| `git diff` 看变更 | `alembic revision --autogenerate` 自动生成迁移 |
+
+为什么需要迁移？手写 SQL 建表也行，但：
+- 没有版本历史，不知道当前数据库是哪个状态。
+- 多人协作时，无法确定对方的数据库有没有执行你新加的建表语句。
+- 生产环境部署时，无法自动、可重复地执行变更。
+
+### 工作原理
+
+```
+Python 模型 (models.py)        数据库 (PostgreSQL)
+        │                              │
+        │  alembic revision            │
+        │  --autogenerate              │
+        ▼                              │
+  迁移文件 (0001_xxx.py)  ──upgrade()──▶  应用变更
+        ▲                              │
+        │  alembic downgrade -1        │
+        └──────────────────────────────┘
+```
+
+- `revision --autogenerate` 比较 Python 模型和数据库的当前状态，自动生成差异 SQL。
+- `upgrade head` 把数据库升级到最新版本。
+- `downgrade -1` 回退一个版本。
+
+### 代码：`migrations/env.py`（异步配置）
+
+```python
+# ① 从项目配置读取数据库连接 URL
+from core.config import settings
+config.set_main_option("sqlalchemy.url", settings.database_url)
+
+# ② 告诉 Alembic 从哪个 Base 的子类发现所有表
+from db.models import Base
+target_metadata = Base.metadata
+
+# ③ 在线迁移模式：连接 PostgreSQL，执行 DDL
+async def run_migrations_online():
+    url = config.get_main_option("sqlalchemy.url")
+    connectable = create_async_engine(url, poolclass=pool.NullPool)
+    # NullPool：迁移是短期任务，不需要连接池
+    async with connectable.connect() as connection:
+        await connection.run_sync(do_run_migrations)
+    await connectable.dispose()
+```
+
+### 代码：首版迁移 `0001_anonymous_chat.py`
+
+```python
+def upgrade() -> None:
+    """创建三张表"""
+    op.create_table("users",
+        sa.Column("id", sa.String(32), primary_key=True),
+        sa.Column("anonymous_token_hash", sa.String(64), unique=True, nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_table("conversations",
+        sa.Column("id", sa.String(32), primary_key=True),
+        sa.Column("user_id", sa.String(32), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("title", sa.String(255), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    # 创建复合索引
+    op.create_index("ix_conversations_user_updated", "conversations", ["user_id", "updated_at"])
+    # ... messages 表类似
+
+def downgrade() -> None:
+    """回退：按外键依赖的反序删除表"""
+    op.drop_table("messages")
+    op.drop_table("conversations")
+    op.drop_table("users")
+```
+
+### 常用命令
+
+```bash
+# 生成迁移（比较模型和数据库的差异）
+uv run alembic revision --autogenerate -m "描述这次变更"
+
+# 升级到最新版本
+uv run alembic upgrade head
+
+# 回退一个版本
+uv run alembic downgrade -1
+
+# 查看迁移历史
+uv run alembic history
+
+# 仅生成 SQL 不执行（适合审查）
+uv run alembic upgrade head --sql
+```
+
+---
+
+## PG-8. 异步读写数据
+
+### 概念
+
+有了引擎和模型之后，实际的增删改查通过 `AsyncSession` 完成。核心流程：
+
+1. 从工厂获取一个 Session
+2. 构造查询（`select`、`where`、`order_by` 等）
+3. `await session.execute(stmt)` 发送 SQL
+4. `.scalars().all()` 或 `.scalar_one_or_none()` 取回结果
+5. 修改对象属性后 `await session.commit()` 持久化
+
+### 查询
+
+```python
+from sqlalchemy import select
+from db.models import User
+
+# ① 按 anonymous_token_hash 查找用户（利用索引，极快）
+stmt = select(User).where(User.anonymous_token_hash == token_hash)
+result = await session.execute(stmt)
+user = result.scalar_one_or_none()  # 有则返回 User 对象，无则 None
+
+# ② 查某个用户的所有会话，按更新时间倒序
+stmt = (
+    select(Conversation)
+    .where(Conversation.user_id == user.id)
+    .order_by(Conversation.updated_at.desc())
+)
+result = await session.execute(stmt)
+conversations = result.scalars().all()  # list[Conversation]
+
+# ③ 查某个会话的所有消息，按序号升序
+stmt = (
+    select(Message)
+    .where(Message.conversation_id == conversation_id)
+    .order_by(Message.sequence)
+)
+result = await session.execute(stmt)
+messages = result.scalars().all()  # list[Message]，自动排序
+```
+
+> **`scalar_one_or_none()` vs `scalars().all()`**：
+> - `scalar_one_or_none()`：期望最多一行，返回单个对象或 `None`。如果多于一行则抛异常。
+> - `scalars().all()`：返回所有行的列表，可以为空列表。
+
+### 插入
+
+```python
+# ① 创建 Python 对象（此时还没有 INSERT）
+new_user = User(anonymous_token_hash="abc123")
+
+# ② 加入 Session 的待处理区
+session.add(new_user)
+
+# ③ 提交 —— SQLAlchemy 生成 INSERT 语句并发送
+await session.commit()
+
+# ④ 刷新 —— 从数据库读取自动生成的字段（如 id、created_at）
+await session.refresh(new_user)
+print(new_user.id)  # 现在可以使用了
+```
+
+### 更新
+
+```python
+# ① 查出要改的对象
+user = (await session.execute(select(User).where(User.id == user_id))).scalar_one()
+
+# ② 修改属性（SQLAlchemy 自动跟踪变更）
+user.last_seen_at = datetime.now(timezone.utc)
+
+# ③ 提交 —— SQLAlchemy 生成 UPDATE 语句，只更新改动过的列
+await session.commit()
+```
+
+### 同步代码放进异步：`asyncio.to_thread`
+
+本项目里 PDF 问答链（`service.chat()`）是同步的。在异步路由里调用同步函数时会阻塞事件循环。解决方案：
+
+```python
+# 把同步调用放进线程池执行，主线程继续处理其他请求
+result = await asyncio.to_thread(
+    service.chat,          # 同步函数
+    req.message,           # 参数 1
+    conversation_id,       # 参数 2
+    history_dicts,         # 参数 3
+)
+```
+
+> **`asyncio.to_thread` 做了两件事**：(1) 在主线程之外的线程运行同步函数；(2) 用 `await` 等待它完成，同时让出控制权给事件循环处理其他请求。
+
+### 异常与回滚
+
+```python
+try:
+    await session.commit()
+except Exception:
+    await session.rollback()  # 撤销所有未提交的修改
+    raise
+```
+
+如果用 `async with session.begin()` 上下文管理器，出错时自动回滚：
+
+```python
+async with session.begin():
+    session.add(new_message)
+    # 如果这里抛异常，自动 rollback
+    # 正常结束，自动 commit
+```
+
+---
+
+## PG-9. 安全存储：凭证哈希
+
+### 概念
+
+匿名访客的识别方式是 Cookie。但 Cookie 本身不能直接存到数据库——如果数据库泄露，攻击者可以拿 Cookie 冒充任意用户。因此：
+
+1. **Cookie 里存的是原始凭证**（高熵随机字符串，如 `secrets.token_hex(32)`——64 位十六进制）。
+2. **数据库只存凭证的 SHA-256 哈希**。哈希是单向的：从 `abc` 算出哈希很容易，从哈希反推 `abc` 在计算上不可行。
+
+### 流程
+
+```text
+用户请求                        Cookie: anon_id=a1b2c3...
+    │
+    ▼
+get_anonymous_token(request)   → 取出 "a1b2c3..."
+    │
+    ▼
+_hash_token("a1b2c3...")      → SHA-256 → "d4e5f6..."
+    │
+    ▼
+SELECT ... WHERE anonymous_token_hash = "d4e5f6..."
+    │
+    ▼
+找到或创建 User 对象 → 续期 Cookie → 返回 User
+```
+
+### 代码：`src/core/auth.py`
+
+```python
+import hashlib
+import secrets
+
+def _generate_token() -> str:
+    """生成 64 字符十六进制高熵凭证。"""
+    return secrets.token_hex(32)  # 32 字节 = 256 位随机
+
+def _hash_token(token: str) -> str:
+    """SHA-256 哈希。"""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+# 首次访问：生成新凭证
+new_token = _generate_token()        # "a1b2c3d4..."
+new_hash = _hash_token(new_token)    # "e5f6a7b8..."
+
+# 存入数据库
+user = User(anonymous_token_hash=new_hash)
+
+# 签发 Cookie（浏览器保存原始凭证）
+response.set_cookie(
+    key="anon_id",
+    value=new_token,
+    httponly=True,   # JavaScript 不可读取
+    samesite="lax",  # 跨站请求不发送
+    secure=True,     # 仅 HTTPS 发送
+)
+
+# 后续请求：Cookie 中的原始凭证 → 哈希 → 查数据库
+token = request.cookies.get("anon_id")
+token_hash = _hash_token(token)
+user = await session.execute(
+    select(User).where(User.anonymous_token_hash == token_hash)
+)
+```
+
+> **为什么用 `secrets` 而不是 `random`？**`random` 模块用于模拟和游戏，其随机性可以被预测。`secrets` 模块专为密码学场景设计，生成的随机数不可预测，适合做安全凭证。
+
+---
+
+## PG-附录：本项目数据库文件地图
+
+| 文件 | 角色 |
+|------|------|
+| `src/db/__init__.py` | 包的公开入口 |
+| `src/db/engine.py` | 异步引擎、会话工厂、FastAPI 依赖 |
+| `src/db/models.py` | `User`、`Conversation`、`Message` 三个 ORM 模型 |
+| `src/core/auth.py` | 匿名 Cookie 的签发、解析、哈希和用户查找 |
+| `src/core/cleanup.py` | 每天清理超过一年未活动的匿名用户 |
+| `src/core/config.py` | `database_url` 等数据库相关配置项 |
+| `alembic.ini` | Alembic 迁移工具的主配置 |
+| `migrations/env.py` | 迁移环境（异步引擎连接、模型发现） |
+| `migrations/versions/0001_anonymous_chat.py` | 首版迁移：创建三张表 |
+| `src/api/v1/routes/demo/pdf_search/router.py` | 实际使用上述所有组件的 API 端点 |
+
+## PG-参考资料
+
+- [PostgreSQL 17 官方文档](https://www.postgresql.org/docs/17/index.html)
+- [SQLAlchemy 2.0 ORM 文档](https://docs.sqlalchemy.org/en/20/orm/)
+- [Alembic 迁移文档](https://alembic.sqlalchemy.org/en/latest/)
+- [asyncpg 驱动文档](https://magicstack.github.io/asyncpg/current/)

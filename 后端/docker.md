@@ -21,29 +21,33 @@
       - 删除镜像
       - 使用 commit 观察分层
    - 使用 Dockerfile 构建镜像
-      - 概念
-      - Dockerfile 常用指令
-      - 常用命令
+      - Dockerfile 与构建上下文
       - 实战：构建 Nginx 静态页面镜像
+      - 常用指令怎么用
       - 注意事项
    - 其他镜像制作与迁移方式
    - 镜像实现原理
 4. [容器管理](#4-容器管理)
    - 概念与生命周期
-   - 常用命令
-      - 运行容器
-      - 按需配置容器
-      - 检查与排查
-      - 临时进入容器
-      - 停止与恢复
-      - 安全删除与清理
+   - 创建、启动与配置容器
+   - 查看状态与排查
+   - 在运行中的容器执行命令
+   - 停止、重启与删除
 5. [Docker Compose](#5-docker-compose)
-   - 概念
-   - 常用命令
-   - 常用配置项
+   - Compose 是什么
    - 安装与检查
-   - 单服务快速体验
-   - 多容器实践与排查
+   - 完整配置总览
+      - 架构与项目目录
+      - 准备环境变量和 Compose 文件
+      - Compose 字段说明
+         - 三处 volumes 的区别
+      - 服务职责与请求链路
+         - Web 前端
+         - Nginx 网关
+         - Python 后端
+         - PostgreSQL 数据库
+      - 启动、验证与清理
+   - 多服务通信与常见问题
 6. [数据持久化](#6-数据持久化)
    - 概念
    - 6.1 数据卷
@@ -411,90 +415,108 @@ docker run --rm local/image-commit-demo:1.0 ls /tmp/image-demo.txt
 
 ### 使用 Dockerfile 构建镜像
 
-#### 概念
+#### Dockerfile 与构建上下文
 
-`Dockerfile` 是一个文本文件，用来描述如何把项目代码和运行时依赖构建成 Docker 镜像。`docker build` 按照文件中的指令创建可复用的镜像；容器运行方式见第 4 章“容器管理”。
-
-基本流程：
+`Dockerfile` 是构建镜像的配方，记录基础镜像、要放入镜像的文件和容器启动方式。执行 `docker build` 时还要指定**构建上下文**：一个目录，Docker 会把其中可用的文件发送给构建过程。`COPY` 的源文件路径相对于这个目录。
 
 ```text
-Dockerfile + 构建上下文
-          ↓ docker build
-       Docker 镜像
-          ↓ docker run
-       运行中的容器
+项目目录
+└── docker-build-demo/       ← 构建上下文
+    ├── Dockerfile
+    └── index.html
 ```
 
-与手工执行 `docker commit` 相比，Dockerfile 更容易审查、维护和重复构建。Dockerfile 与 Docker Compose 的职责划分和配合方式见第 8.3 节。
-
-#### Dockerfile 常用指令
-
-| 指令 | 作用 |
-| :--- | :--- |
-| `FROM` | 选择基础镜像，通常是操作系统、运行时或官方应用镜像。 |
-| `WORKDIR` | 设置后续指令和容器启动时使用的工作目录。 |
-| `COPY` | 将构建上下文中的文件复制到镜像中。 |
-| `RUN` | 在构建镜像时执行命令，例如安装依赖。 |
-| `ENV` | 设置镜像或容器运行时使用的环境变量。 |
-| `EXPOSE` | 声明容器内应用使用的端口，不等于发布宿主机端口。 |
-| `CMD` | 设置容器启动时的默认命令，可被运行参数覆盖。 |
-| `ENTRYPOINT` | 设置容器的主要启动程序，通常用于固定容器用途。 |
-
-注意：`COPY` 的源路径相对于构建上下文，不是任意宿主机路径。构建上下文过大时，应使用 `.dockerignore` 排除无关文件；不要把密码或密钥放入构建上下文。
-
-#### 常用命令
-
-| 用途 | 命令 | 作用 |
-| :--- | :--- | :--- |
-| 构建镜像 | `docker build -t 名称:标签 构建上下文` | 根据 Dockerfile 创建镜像。 |
-| 不使用缓存构建 | `docker build --no-cache -t 名称:标签 .` | 重新执行每一步构建，适合排查缓存问题。 |
-| 查看镜像 | `docker image ls` | 查看本地镜像和标签。 |
-| 查看构建历史 | `docker history 镜像名:标签` | 查看镜像由哪些层构成。 |
-| 查看镜像配置 | `docker image inspect 镜像名:标签` | 查看入口命令、环境变量等元数据。 |
-| 启动容器 | `docker run --name 容器名 镜像名:标签` | 根据镜像创建并启动容器。 |
-| 查看日志 | `docker logs 容器名` | 查看容器标准输出和错误输出。 |
+基本流程：准备文件 → `docker build` 读取 Dockerfile 和构建上下文 → 生成镜像 → `docker run` 根据镜像创建并启动容器。
 
 #### 实战：构建 Nginx 静态页面镜像
 
-本练习使用 Nginx 镜像托管一个静态页面，帮助理解“构建镜像”和“运行容器”的关系。
+这个练习把一个网页文件复制进 Nginx 镜像，构建新镜像，再用容器发布页面。
 
-1. 在独立工作目录中创建新的 `docker-build-demo` 目录，并在其中创建 `index.html`：
+1. 在当前工作目录创建 `docker-build-demo` 目录，并在其中创建 `index.html`：
 
    ```html
    <!doctype html>
    <html lang="zh-CN"><meta charset="utf-8"><title>Docker</title><body>Hello Docker</body></html>
    ```
 
-2. 在同一目录创建 `Dockerfile`：
+2. 在 `docker-build-demo` 目录中创建名为 `Dockerfile` 的文件（文件名没有扩展名）：
 
    ```dockerfile
+   # 选择 Nginx 作为基础镜像
    FROM nginx:stable-alpine
+   # 将网页复制到 Nginx 默认站点目录
    COPY index.html /usr/share/nginx/html/index.html
    ```
 
-3. 确认镜像标签、容器名 `dockerfile-demo-web` 和本机 `18070` 端口未被占用；有冲突时更换并同步修改后续命令。然后在练习工作目录构建镜像并启动容器：
+   - `FROM`：选择已有的 Nginx 镜像作为起点。
+   - `COPY`：从构建上下文复制 `index.html` 到镜像里 Nginx 默认提供网页的路径。
+
+3. 回到包含 `docker-build-demo` 的当前工作目录，构建镜像并检查结果：
 
    ```bash
    docker build -t local/dockerfile-demo:1.0 ./docker-build-demo
    docker image ls local/dockerfile-demo
+   docker image inspect local/dockerfile-demo:1.0
+   ```
+
+   - `docker build -t local/dockerfile-demo:1.0 ./docker-build-demo`：读取 `./docker-build-demo/Dockerfile`，把该目录作为构建上下文；`-t` 给新镜像设置名称和标签。最后的 `1.0` 是标签，便于区分版本。
+   - `docker image ls local/dockerfile-demo`：查看匹配名称的本地镜像。
+   - `docker image inspect local/dockerfile-demo:1.0`：查看该镜像的详细配置。构建成功时，后两条命令能找到刚生成的镜像。
+
+4. 用刚构建的镜像启动容器：
+
+   ```bash
    docker run -d --name dockerfile-demo-web -p 127.0.0.1:18070:80 local/dockerfile-demo:1.0
    ```
 
-4. 浏览器访问 `http://127.0.0.1:18070/`，查看镜像中的网页。练习结束后停止并删除容器；镜像会保留：
+   - `-d`：让 Nginx 在后台运行。
+   - `--name dockerfile-demo-web`：设置容器名，方便后续查看和清理。
+   - `-p 127.0.0.1:18070:80`：把本机 `18070` 端口映射到容器的 `80` 端口，并只允许本机访问。
+   - `local/dockerfile-demo:1.0`：指定要运行的镜像。
+
+5. 浏览器访问 `http://127.0.0.1:18070/`，应看到 `Hello Docker`。结束练习后停止并删除容器；镜像仍保留：
 
    ```bash
    docker stop dockerfile-demo-web
    docker rm dockerfile-demo-web
    ```
 
+   `docker stop` 停止容器，`docker rm` 删除已停止的容器。重新运行时可再次使用已有镜像，不必重新构建。
+
+#### 常用指令怎么用
+
+下面的 Python Dockerfile 展示构建应用镜像时常见的指令。它假设构建上下文中有 `requirements.txt` 和 `app.py`；实际文件名和启动命令应按项目调整。
+
+```dockerfile
+# 选择带 Python 运行时的基础镜像
+FROM python:3.12-slim
+# 设置后续构建和启动命令的工作目录
+WORKDIR /app
+COPY requirements.txt ./
+# 构建镜像时安装依赖
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app.py ./
+ENV PYTHONUNBUFFERED=1
+EXPOSE 8000
+# 容器启动时在前台运行应用
+CMD ["python", "app.py"]
+```
+
+- `FROM`：选择 Python 运行时基础镜像。
+- `WORKDIR /app`：设置后续 `COPY`、`RUN` 和默认启动命令使用的工作目录；目录不存在时会创建。
+- `COPY`：把构建上下文里的文件放入镜像。先复制依赖清单并安装，再复制应用文件，修改应用代码时可减少重复安装依赖。
+- `RUN`：在构建镜像时执行安装依赖的命令；它不是容器启动后执行的命令。
+- `ENV`：设置容器运行时可读取的环境变量；不要用它保存密码或密钥，因为值会进入镜像配置。
+- `EXPOSE 8000`：说明应用在容器内使用 `8000` 端口，不会自动开放主机端口；要从主机访问仍需在 `docker run` 用 `-p`。
+- `CMD`：设置容器默认启动命令。容器需要有持续运行的前台进程，否则进程退出后容器也会停止。
+- `ENTRYPOINT`：适合固定容器的主程序；常与 `CMD` 搭配，`ENTRYPOINT` 放程序，`CMD` 提供默认参数。例如 `ENTRYPOINT ["python"]` 配合 `CMD ["app.py"]`，默认启动 `python app.py`；运行时传入新参数会替换默认的 `CMD` 参数。
+
 #### 注意事项
 
-- `FROM scratch` 表示从空白文件系统开始，适用于程序所需的运行时和依赖已经准备齐全的场景。
-- `stable-alpine` 仍是可变标签，生产环境应按需固定摘要。
-- `RUN` 会产生构建层；不要以为在后续层删除文件就能清除之前层中的敏感内容。
-- `.dockerignore` 应排除 `.env`、`.git`、日志和本地依赖目录；敏感信息不要写入 Dockerfile。
-- `docker init` 可以在合适的项目目录交互生成起始配置，但要先检查是否会影响已有文件，并审查生成结果。
-- 构建上下文也可以来自 Git、归档文件或标准输入；只使用可信来源。
+- `COPY` 只能读取构建上下文中的文件；用 `.dockerignore` 排除 `.git`、依赖缓存、日志和 `.env` 等无关或敏感文件。
+- 构建上下文越大，发送和处理文件通常越多；不要把无关目录作为上下文。
+- 如果怀疑构建缓存影响结果，可在包含 `docker-build-demo` 的目录执行 `docker build --no-cache -t local/dockerfile-demo:1.0 ./docker-build-demo`；`--no-cache` 会重新执行构建步骤，正常构建不必总加。
+- `stable-alpine` 是可变标签；正式环境应按需要固定并验证镜像版本或摘要。
 
 ### 其他镜像制作与迁移方式
 
@@ -516,32 +538,19 @@ Dockerfile + 构建上下文
 
 ### 概念与生命周期
 
-- 容器是镜像的运行实例；一个镜像可以创建多个容器。
-- 容器的主进程退出后，容器会停止。**停止不等于删除**，已有容器可以再次启动。
+容器是镜像的运行实例。`docker run` 通常会创建并启动一个新容器；容器主进程结束后，容器会停止，但停止的容器仍然存在，可以再次启动。
 
 ```mermaid
 flowchart LR
-   I[镜像] -->|create| C[已创建]
-   I -->|run| R[运行中]
-   C -->|start| R
-   R -->|stop 或主进程退出| S[已停止]
-   S -->|start| R
-   R -->|pause| P[已暂停]
-   P -->|unpause| R
-   C -->|rm| D[已删除]
-   S -->|rm| D
+    I[镜像] -->|docker run| R[运行中]
+    R -->|主进程退出或 stop| S[已停止]
+    S -->|start| R
+    S -->|rm| D[已删除]
 ```
 
-### 常用命令
+### 创建、启动与配置容器
 
-先按目标选择场景；示例中的名称和端口如已占用，请替换后同步修改后续命令。
-
-- 在 Linux/bash 或 Windows PowerShell 中执行；WSL 独立安装 Docker Engine 时，使用 WSL 终端。
-- 开始前用 `docker ps -a`、`docker volume ls` 检查示例名称，并确认 `18080` 端口未被占用。
-
-#### 运行容器
-
-`docker run` 根据镜像新建并启动容器；`docker create` 只创建，`docker start` 启动已有容器。
+`docker run` 根据镜像创建并启动容器。端口、数据卷和环境变量等设置，都在创建容器时作为选项传入。
 
 常用格式：
 
@@ -549,332 +558,362 @@ flowchart LR
 docker run [选项] 镜像 [命令] [参数...]
 ```
 
-- 方括号表示可选内容；选项写在镜像名前。本地没有镜像时 Docker 通常会尝试拉取。
-- 镜像名后可指定要运行的命令；省略时使用镜像的默认命令。
+方括号表示可选内容。选项写在镜像名之前；镜像名后可以指定容器启动时运行的命令，省略时使用镜像默认命令。示例中的容器名或主机端口如已被占用，请替换并同步修改后续命令。
 
-##### 选择运行方式
+每条命令保持一行；一个代码块中有多条命令时，每条命令各占一行。
 
-前台运行会在当前终端显示输出；后台运行加 `-d`，容器继续由 Docker 管理。交互运行用 `-i` 保持输入、`-t` 分配终端，常组合为 `-it`；`--name` 指定名称，`--rm` 在退出后自动删除容器。端口映射见下方“让服务可访问”。
+#### 选择运行方式
 
-依次体验：
+- **运行一次性命令**：命令完成后容器退出；`--rm` 会自动删除容器。
 
-1. **前台执行一次性命令**：输出 `hi` 后退出，`--rm` 自动删除容器及关联的匿名卷，保留镜像。
+  ```bash
+  docker run --rm alpine:3.22 echo hi
+  ```
 
-   ```bash
-   docker run --rm alpine:3.22 echo hi
-   ```
+- **交互式使用 shell**：`-i` 保持输入，`-t` 分配终端，通常组合为 `-it`。输入 `exit` 后容器停止；这里没有 `--rm`，所以容器仍保留。
 
-2. **前台交互式运行**：启动 shell，输入 `pwd`、`ls`，再输入 `exit` 返回宿主机。
+  ```bash
+  # 首次创建并进入容器；输入 exit 退出后，再执行下一条命令
+  docker run -it --name docker-shell-demo alpine:3.22 sh
+  # 重新启动并连接这个已停止的容器
+  docker start -ai docker-shell-demo
+  ```
 
-   ```bash
-   docker run -it --name docker-shell-demo alpine:3.22 sh
-   ```
+- **后台运行服务**：`-d` 让容器在后台运行，`--name` 设置容器名。此例将 Nginx 的容器端口映射到本机 `18080` 端口。
 
-   - 此例的 shell 是主进程；`exit` 会停止容器。因为没有 `--rm`，容器仍保留。
-   - 如需重新进入，在宿主机执行以下命令；结束时再次输入 `exit`。`start` 复用已有容器，不会创建新容器。
+  ```bash
+  docker run -d --name docker-manage-demo -p 127.0.0.1:18080:80 nginx:stable-alpine
+  ```
 
-     ```bash
-     docker start -ai docker-shell-demo
-     ```
+  服务启动后访问 `http://127.0.0.1:18080/`。容器 ID 返回成功不代表服务一定就绪，可用后面的状态和日志命令检查。
 
-3. **后台运行服务**：启动 Nginx，后续章节继续使用该容器。
+#### 配置端口和环境变量
 
-   ```bash
-   docker run -d --name docker-manage-demo -p 127.0.0.1:18080:80 nginx:stable-alpine
-   ```
+- `-p 主机地址:主机端口:容器端口`：把主机端口转发到容器端口。绑定 `127.0.0.1` 时只允许本机访问；应用还必须监听容器内可访问的地址。
+- `-e 名称=值`：为容器设置环境变量。不要把真实密码直接写进会提交或共享的命令、脚本或文档。
 
-   - 服务正常启动后可访问 `http://127.0.0.1:18080/`；返回容器 ID 不代表服务一定正常，排查方法见“检查与排查”。
-
-#### 按需配置容器
-
-按需求选择配置项，写在镜像名之前；不需要一次设置全部选项。
-
-##### 让服务可访问
-
-- `-p 主机地址:主机端口:容器端口` 发布端口；本机练习绑定 `127.0.0.1`，避免默认向外部网络开放。容器内的应用也需监听可访问地址。
-- `-P` 随机发布镜像声明的端口，可能对其他设备开放；只在可信、隔离环境中练习。声明端口不等于已发布。
-
-可查看上面 Nginx 容器的实际映射：
-
-```bash
-docker port docker-manage-demo
-```
-
-随机端口示例：容器停止后会因 `--rm` 自动删除。
-
-```bash
-docker run -d --rm --name docker-port-random-demo -P nginx:stable-alpine
-docker port docker-port-random-demo
-docker stop docker-port-random-demo
-```
-
-##### 保存与共享数据
-
-- `-v SOURCE:TARGET` 可挂载命名卷或主机目录；追加 `:ro` 表示只读。`--mount` 写法更明确。
-- 持久化和共享数据优先用数据卷；同步主机文件时用绑定挂载。详细选择、路径示例和权限说明见第 6 章。
-
-示例：将文件写入命名卷，再只读查看：
-
-```bash
-docker volume create docker-manage-data
-docker run --rm -v docker-manage-data:/data alpine:3.22 touch /data/example.txt
-docker run --rm -v docker-manage-data:/data:ro alpine:3.22 ls /data
-```
-
-- 容器删除后，命名卷仍保留；同名的 `docker volume create` 会复用已有卷，不会清空。执行前确认卷名没有重要数据。
-
-##### 传入配置
-
-单个变量用 `-e`，多个变量可用 `--env-file`。以下值仅用于练习，不要放入真实密码：
+例如，为一次性练习容器传入一个普通环境变量：
 
 ```bash
 docker run --rm -e DEMO_NAME=learner alpine:3.22 printenv DEMO_NAME
 ```
 
-创建 `docker-demo.env` 并写入 `DEMO_NAME=learner` 后，可这样读取：
+#### 为数据库配置持久化存储
+
+数据库容器需要把数据目录挂载到 Docker 数据卷。数据卷独立于容器的可写层，删除容器不会自动删除这个命名卷。
+
+依次创建数据卷并启动 PostgreSQL 16。两条命令分别占一行，第二条通过 `-v` 使用刚创建的数据卷：
 
 ```bash
-docker run --rm --env-file ./docker-demo.env alpine:3.22 printenv DEMO_NAME
+docker volume create pgdata
+docker run -d --name pg-demo -e POSTGRES_PASSWORD=local-dev-password -p 127.0.0.1:15432:5432 -v pgdata:/var/lib/postgresql/data postgres:16
 ```
 
-- 限制环境文件权限；有权限的用户仍可能查看容器环境变量。
+- `-v pgdata:/var/lib/postgresql/data`：冒号左边是数据卷名，右边是容器内的数据目录。
+- `POSTGRES_PASSWORD`：设置初始数据库密码；示例密码仅用于本地练习。
+- `-p 127.0.0.1:15432:5432`：把本机 `15432` 转发到容器内 PostgreSQL 的 `5432`，仅本机可连接。
+- 如果停止后要再次启动同一容器，使用 `docker start pg-demo`；不要重新运行同名容器。
 
-##### 控制资源占用
+删除 `pg-demo` 容器不会删除 `pgdata`。删除数据卷会一并删除其中的数据；清理前确认不再需要这些数据。
 
-`-m 512m` 设置内存上限，`--cpus=1.5` 限制 CPU 使用量；两者都不代表为容器独占资源。
+### 查看状态与排查
 
-可以组合使用：
-
-```bash
-docker run --rm -m 512m --cpus=1.5 alpine:3.22 echo "Container started"
-```
-
-限制效果受宿主机配置影响；交换空间还取决于 `--memory-swap`。
-
-#### 检查与排查
-
-##### 查看运行状态
-
-- `docker ps` 查看运行中和已暂停的容器；`docker ps -a` 还会显示已创建、已停止的容器。
-- 常见状态：`Created` 尚未启动，`Up` 正在运行，`Paused` 已暂停，`Exited (0)` 正常结束。
-- 非零退出码需结合日志排查；`137`、`143` 可能与信号有关，不能单凭代码确定原因。
-
-查看状态：
+按顺序检查容器是否运行、启动日志是否有错误，再查看完整配置：
 
 ```bash
 docker ps
 docker ps -a
-```
-
-##### 查看日志与详情
-
-- `docker logs --tail 50`：查看最近 50 行日志；`-f` 持续跟踪，按 `Ctrl+C` 退出；`-t` 显示时间戳。
-- `docker inspect`：查看配置、挂载、网络和状态；输出可能包含敏感信息，不要随意分享。
-
-示例：
-
-```bash
 docker logs --tail 50 docker-manage-demo
 docker inspect docker-manage-demo
-docker logs -f --tail 50 docker-manage-demo
 ```
 
-##### 常见问题
+- `docker ps`：查看运行中的容器；加 `-a` 也显示已停止的容器。
+- `docker logs --tail 50`：查看最近 50 行输出；加 `-f` 可持续查看，按 `Ctrl+C` 退出日志跟踪。
+- `docker inspect`：查看容器配置、挂载、网络和状态；输出可能包含敏感信息，不要未经检查就分享。
 
-1. **后台容器立即退出**：`-d` 不能让已结束的命令持续运行。例如，`echo` 执行完毕后容器会停止：
+后台容器如果立即退出，先用 `docker ps -a` 查看状态，再用 `docker logs 容器名` 检查主进程的输出。`-d` 只让仍在运行的进程转到后台，不会让已经结束的命令持续运行。
 
-   ```bash
-   docker run -d --name docker-exit-demo alpine:3.22 echo "Task complete"
-   docker ps -a --filter "name=docker-exit-demo"
-   docker logs docker-exit-demo
-   ```
+### 在运行中的容器执行命令
 
-   使用 `--rm` 的容器退出后会被删除，不能再按容器名查看日志。
-
-2. **服务无法连接**：依次检查容器状态、端口映射、应用监听地址和日志，再检查防火墙及访问路径。
-
-#### 临时进入容器
-
-##### 在容器内临时执行命令
-
-- 格式：`docker exec [选项] 容器名 命令 [参数...]`，在运行中的容器内启动新进程。
-- `-i`、`-t` 可用于交互式 shell；`-u`、`-w`、`-e` 可指定本次命令的用户、工作目录和环境变量。不要无必要地提权或传入真实密码。
-- 镜像不一定包含 `bash`；可尝试 `sh`，部分精简镜像没有 shell。生产环境优先查看日志和重新部署。
-- 需要额外工具时，可评估调试容器或 Docker Debug，并核对平台及授权要求。
-
-示例：在运行中的容器执行命令或打开 shell：
+`docker exec` 会在**运行中的容器**里启动一个新进程。它不会替换容器主进程；精简镜像可能没有 `bash`，可以尝试 `sh`。
 
 ```bash
 docker exec docker-manage-demo nginx -v
 docker exec -it docker-manage-demo sh
 ```
 
-输入 `exit` 返回宿主机，通常不影响容器主进程。
+第一条在容器中查询 Nginx 版本；第二条打开交互式 shell。输入 `exit` 返回主机，通常不会停止容器。
 
-##### 连接容器主进程
+### 停止、重启与删除
 
-`docker attach 容器名` 连接容器主进程的输入输出；输入 `exit` 或发送信号可能停止容器。只需查看输出时优先使用 `docker logs -f`。
-
-示例：创建交互式容器并连接主进程：
-
-```bash
-docker run -dit --name docker-attach-demo alpine:3.22 sh
-docker attach docker-attach-demo
-```
-
-- 本例中的 shell 是主进程；输入 `exit` 会结束它，容器随之停止。
-- 容器以 `-i`、`-t` 启动且默认分离键未修改时，可依次按 `Ctrl+P`、`Ctrl+Q` 脱离而不停止容器；实际行为受终端和配置影响。
-
-
-#### 停止与恢复
-
-##### 正常停止与强制停止
-
-- `docker stop` 请求应用正常退出，等待超时后才强制结束；`-t 30` 最多等待 30 秒。停止后容器仍保留，除非创建时用了 `--rm`。
-- `docker start` 启动已有容器；`docker restart` 停止后再启动。
-- `docker kill` 默认立即发送 `SIGKILL`，可能丢失未写入的数据；仅在确有需要时使用。
-- `docker pause` / `docker unpause` 暂停 / 恢复容器进程，期间服务可能不可用。
-
-示例：
+- `docker stop`：请求容器内程序正常退出；超过等待时间后才强制结束。停止后容器仍保留。
+- `docker start`：启动已有的停止容器；`docker restart`：重启已有容器。
+- `docker rm`：删除已停止的容器。删除容器前先确认可写层中没有唯一且未备份的数据。
 
 ```bash
 docker stop -t 30 docker-manage-demo
+docker start docker-manage-demo
 docker restart -t 30 docker-manage-demo
+docker rm docker-shell-demo
 ```
 
+`docker rm -f` 会强制停止并删除容器，可能中断服务。删除 PostgreSQL 容器不会自动删除命名卷 `pgdata`；不要运行 `docker volume rm pgdata`，除非确认其中的数据可以丢弃。
 
-#### 安全删除与清理
-
-删除前检查目标容器和挂载；容器可写层中的未备份数据会随容器删除。
-
-```text
-docker rm [选项] 容器名
-docker container prune [选项]
-```
-
-- `docker rm` 删除已停止容器；`-f` 会强制终止，可能丢失数据。`-v` 只会额外清理关联的匿名卷。
-- `docker container prune` 清理所有已停止容器；`--filter "until=24h"` 按创建时间筛选。
-- 先用 `docker ps -a` 检查候选项；不要盲目运行 `docker system prune -a --volumes`，重要数据先备份。
-
-示例：确认目标是本节练习容器后，再停止并删除；名称不同时先替换：
-
-```bash
-docker ps -a --filter "name=docker-"
-docker stop docker-manage-demo docker-attach-demo
-docker rm docker-manage-demo docker-attach-demo docker-shell-demo docker-exit-demo
-```
-
-磁盘占用查看命令见第 3 章“筛选镜像与查看空间”。
-
-本节基于 [yeasy 和项目贡献者](https://github.com/yeasy/docker_practice)的《Docker 从入门到实践》第五章[启动](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.1_run)、[守护态运行](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.2_daemon.md)、[终止](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.3_stop.md)、[进入容器](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.4_attach_exec.md)、[删除](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.6_rm.md)和[本章小结](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/summary.md)整理改写，遵循 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 许可；停止信号、附加终端和清理行为结合 [Docker CLI 官方文档](https://docs.docker.com/reference/cli/docker/container/)核对。
-
+本章基于 [yeasy 和项目贡献者](https://github.com/yeasy/docker_practice)的《Docker 从入门到实践》第五章[启动](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.1_run)、[守护态运行](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.2_daemon.md)、[终止](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.3_stop.md)、[进入容器](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.4_attach_exec.md)、[删除](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.6_rm.md)和[本章小结](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/summary.md)整理改写，遵循 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 许可；命令行为结合 [Docker CLI 官方文档](https://docs.docker.com/reference/cli/docker/container/)核对。
 ## 5 Docker Compose
 
-### 概念
+### Compose 是什么
 
-Docker Compose 用 YAML 文件定义并管理一组容器，适合在本地或单台主机运行多服务应用。
+Docker Compose 用一个 YAML 文件描述并运行一组相关容器。它适合本地开发和单机多服务应用：把服务配置写进文件，再用 Compose 命令一起创建、启动和管理。
 
-- **项目（project）**：一组相关服务及其网络、数据卷等资源；命令通常以项目为单位执行。
-- **服务（service）**：应用中的一个组件，例如 Web 服务或数据库服务。
-- **Compose 文件**：通常命名为 `compose.yaml`，描述镜像、端口、环境变量和挂载等配置。
+例如，下面的配置属于 `compose-demo` 项目，并声明了两个服务：
 
-Dockerfile 与 Compose 的职责划分和配合方式见第 8.3 节。
+```yaml
+name: compose-demo
 
-基本流程：编写配置 → 检查配置 → 启动服务 → 查看状态和日志 → 停止或移除服务。
+services:
+  web:
+    image: nginx:stable-alpine
+  db:
+    image: postgres:16
+```
 
-### 常用命令
+- **服务（service）**：`web` 和 `db` 是服务名。每个服务下面写它要用什么镜像或如何构建，以及端口、环境变量、挂载等设置。服务是配置单位，不等同于容器。
+- **容器（container）**：运行 `docker compose up` 后，Compose 根据每个服务的配置创建并启动容器。服务描述“要运行什么”，容器是“实际运行的实例”。
+- **项目（project）**：示例里的顶层 `name: compose-demo` 指定项目名。Compose 把该项目中的服务、网络和数据卷作为一组来管理；运行 `docker compose up` 或 `down` 时，会一起操作这个项目。项目名不改变应用逻辑，但会参与 Compose 生成的资源名称；例如卷 `pgdata` 通常会命名为 `compose-demo_pgdata`。更改项目名后可能会使用另一个数据卷，因此数据库数据不会自动接上旧卷。未写 `name` 时，项目名通常取自目录名。
 
-- 在包含 Compose 文件的目录执行；未指定服务名时，命令通常作用于整个项目。
-- 把“服务名”替换为 `compose.yaml` 中定义的名称；`-f 文件路径` 可指定配置文件，`-p 项目名` 可指定项目名。同一项目的命令要使用一致的参数。
+Dockerfile 用来构建前端和后端镜像；Compose 文件用来配置、连接和运行这些服务。两者的关系见第 8.3 节。
 
-| 用途 | 命令 | 说明 |
-| :--- | :--- | :--- |
-| 检查配置 | `docker compose config` | 校验并显示解析后的配置。 |
-| 启动服务 | `docker compose up -d` | 后台创建并启动服务；需构建镜像时加 `--build`。 |
-| 拉取 / 构建镜像 | `docker compose pull` / `docker compose build` | 分别拉取服务镜像、构建配置了 `build` 的服务。 |
-| 查看项目 | `docker compose ls -a` | 查看 Compose 项目，包含已停止的项目。 |
-| 查看状态 | `docker compose ps` / `docker compose ps -a` | 后者也显示已停止的容器。 |
-| 查看日志 | `docker compose logs --tail 50 服务名` | 查看最近日志；加 `-f` 持续查看，按 `Ctrl+C` 退出。 |
-| 进入容器 | `docker compose exec 服务名 sh` | 在运行中的容器打开 shell；输入 `exit` 返回，前提是镜像包含 `sh`。 |
-| 停止 / 再启动 | `docker compose stop` / `docker compose start` | 停止但保留容器；再启动已有容器。 |
-| 移除服务 | `docker compose down` | 移除项目容器和网络，默认保留数据卷。 |
+### 安装与检查
 
-不要随意给 `down` 添加 `-v`：它可能删除项目的数据卷，造成数据丢失。
+Docker Desktop 通常已包含 Compose。单独安装 Docker Engine 时，需要安装 Compose 插件。确认 Docker 服务已启动后，在终端执行：
 
-### 常用配置项
+```bash
+docker compose version
+```
 
-在 `services` 下为每个服务按需配置：
+显示版本信息表示命令可用。当前推荐使用带空格的 `docker compose`；旧项目可能还会看到连字符写法 `docker-compose`。
 
-- `image` / `build`：分别使用已有镜像，或根据 Dockerfile 构建镜像；构建镜像见第 3 章“使用 Dockerfile 构建镜像”。
-- `ports`：发布宿主机端口。省略主机地址可能向外暴露；本地练习优先绑定 `127.0.0.1`。
-- `environment` / `env_file`：为容器设置环境变量或从文件读取。Compose 的 `.env` 主要用于配置中的变量替换，不会自动把所有变量传入容器；不要提交密码等敏感信息。
-- `volumes`：挂载数据卷或主机目录；数据持久化和备份见第 6 章、第 9 章。
-- `depends_on`：声明服务依赖和启动顺序；简写形式不保证依赖服务已就绪。需要等待就绪时，可配合 `healthcheck` 和 `condition: service_healthy`，应用仍应处理连接失败。
-- `restart`：设置容器退出后的重启策略，例如 `unless-stopped`。
+### 完整配置总览
 
-以下 YAML 可保存为 `compose.yaml`。YAML 使用空格缩进，不需要顶层 `version` 字段：
+#### 架构与项目目录
+
+先看请求如何经过四个服务：
+
+```mermaid
+flowchart LR
+    Browser[浏览器] -->|HTTP :8080| Nginx[Nginx 网关]
+    Nginx -->|网页请求 :5173| Web[Web 前端]
+    Nginx -->|/api 请求 :8000| Backend[Python 后端]
+    Backend -->|数据库连接 :5432| DB[(PostgreSQL)]
+```
+
+这是通用教学模板，不是当前仓库可直接启动的项目。示例假设：前端在容器内监听 `5173`，Python 后端监听 `8000`，两个目录各有适用的 Dockerfile；需要先准备这些文件。
+
+```text
+compose-demo/
+├── compose.yaml
+├── .env
+├── web/
+│   └── Dockerfile
+├── backend/
+│   └── Dockerfile
+└── nginx/
+    └── default.conf
+```
+
+#### 准备环境变量和 Compose 文件
+
+先在 `compose.yaml` 同一目录创建 `.env`：
+
+```dotenv
+POSTGRES_PASSWORD=local-dev-password
+```
+
+此值仅供本地练习；不要提交含真实密码的 `.env` 文件。
+
+再创建 `compose.yaml`：
 
 ```yaml
 services:
   web:
-    image: nginx:stable-alpine # 示例标签会更新，正式环境请固定经验证的版本或摘要
+    build: ./web
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:stable-alpine
     ports:
-      - "127.0.0.1:18082:80" # 绑定本机回环地址，避免对外网开放
+      - "127.0.0.1:8080:80" # 只允许本机访问网关
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - web
+      - backend
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+asyncpg://app:${POSTGRES_PASSWORD}@db:5432/appdb # db 是 Compose 服务名
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: appdb
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d appdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pgdata: # 命名卷，容器重建后继续保留数据库文件
 ```
 
-同一默认网络中的服务通常可以通过**服务名和容器端口**通信，不必为此发布宿主机端口；容器里的 `localhost` 指该容器自身。
+#### Compose 字段说明
 
-### 安装与检查
+先看层级：顶层 `services` 用来列出要运行的服务；每个服务下面的字段只配置该服务。顶层 `volumes` 用来声明项目管理的命名卷。
 
-1. 完成第 2 章的 Docker 安装，并确认 Docker 服务已启动。
-2. 在运行 Docker 的终端执行 `docker compose version`；显示版本信息即表示命令可用。
-3. Docker Desktop 通常已包含 Compose；WSL 中单独安装 Docker Engine 时，可按第 2 章安装 `docker-compose-plugin`。
+| 字段 | 在这份配置中的用途 |
+| --- | --- |
+| `build` | `./web` 和 `./backend` 是相对于 `compose.yaml` 所在目录的构建上下文；Docker 默认读取上下文目录中的 Dockerfile 来构建镜像。 |
+| `image` | `nginx` 和 `db` 直接使用已有镜像，不需要在这两个服务下写 `build`。 |
+| `ports` | `127.0.0.1:8080:80` 表示主机端口 `8080` 映射到容器端口 `80`，并限制为本机访问。 |
+| `environment` | 把变量传入对应容器。`${POSTGRES_PASSWORD}` 先从同目录 `.env` 取值，再由 `environment` 显式传给数据库和后端；`.env` 本身不会自动把所有变量传入容器。 |
+| `depends_on` | Nginx 的列表形式只控制先启动哪些容器；后端使用 `condition: service_healthy`，会等数据库健康检查通过后再启动。 |
+| `healthcheck` | `test` 运行 PostgreSQL 镜像中的 `pg_isready -U app -d appdb`；命令成功表示数据库可接受连接。`interval` 是检查间隔，`timeout` 是单次等待上限，`retries` 是连续失败次数门槛。 |
+| `restart` | `unless-stopped` 表示容器退出后自动尝试重启，除非用户主动停止。 |
 
-使用 `docker compose`（中间有空格）；`docker-compose` 是旧版写法。若 Docker 命令需要管理员权限，以下命令也需相应使用 `sudo`。
+##### 本配置中三处 `volumes` 的区别
 
-### 单服务快速体验
+| YAML 位置 | 示例 | 作用 |
+| --- | --- | --- |
+| `services.nginx.volumes` | `./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro` | 绑定挂载：把项目目录中的主机文件挂到 Nginx 容器路径；`ro` 表示容器只读。 |
+| `services.db.volumes` | `pgdata:/var/lib/postgresql/data` | 挂载命名卷：把卷 `pgdata` 接到 PostgreSQL 容器的数据目录。冒号左侧是卷名，右侧是容器内路径。 |
+| 顶层 `volumes.pgdata` | `pgdata:` | 声明 Compose 项目要创建和管理名为 `pgdata` 的命名卷；这里不写容器路径。 |
 
-先用 `docker compose ls -a` 确认项目名 `docker-compose-demo` 未被占用，并确认本机 `18082` 端口可用；有冲突时更换名称或端口，并同步修改配置与访问地址。项目名通常来自目录名，也可由环境变量或命令选项改变。
+`services.db.volumes` 左侧的 `pgdata` 必须和顶层 `volumes.pgdata` 同名。前者负责“挂到哪里”，后者负责“声明哪个卷”。绑定挂载使用主机路径；命名卷由 Docker 管理，适合保存数据库文件。
 
-1. 在练习工作目录创建项目目录并进入：
+#### 服务职责与请求链路
 
-   ```bash
-   mkdir docker-compose-demo
-   cd docker-compose-demo
-   ```
+按请求经过的顺序理解服务：浏览器请求先到 Nginx；网页请求由 Nginx 转给前端，API 请求转给 Python 后端；后端再连接 PostgreSQL。
 
-2. 在该目录用编辑器创建 `compose.yaml`，内容使用“常用配置项”中的 Nginx YAML 示例。
+##### Web 前端
 
-3. 在项目目录检查配置：
+**作用**：提供网页内容，供浏览器使用。
 
-   ```bash
-   docker compose config
-   ```
+总配置中的 `web` 服务从 `./web` 构建。该目录需要有 Dockerfile，并启动一个在容器内监听 `0.0.0.0:5173` 的 Web 服务。总配置没有把 `5173` 发布到主机，所以浏览器通过 Nginx 访问前端；如果服务端口改变，也要同步改 Nginx 的上游地址。
 
-   确认配置有效、项目名符合预期。配置输出可能包含敏感信息，不要随意分享。
+##### Nginx 网关
 
-4. 启动服务并检查状态：
+**作用**：对外提供统一入口，并按 URL 路径把请求转给前端或 Python 后端。主机只访问 Nginx，其他容器通过 Compose 网络访问上游服务。
 
-   ```bash
-   docker compose up -d
-   docker compose ps
-   ```
+把下面内容保存为前面挂载的 `nginx/default.conf`：
 
-   浏览器访问 `http://127.0.0.1:18082/`。无法访问时，用 `docker compose logs --tail 50 web` 查看日志。
+```nginx
+server {
+    listen 80;
 
-5. 练习结束后，确认当前目录和项目无误，再执行 `docker compose down`；它会移除该项目的容器和网络。
+    # API 请求转给 Python 后端
+    location /api/ {
+        proxy_pass http://backend:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
 
-第 8 章的 Redis 与 Redis Insight 配置展示了多个服务如何互相通信。
+    # 其他路径交给前端服务
+    location / {
+        proxy_pass http://web:5173;
+        proxy_set_header Host $host;
+    }
+}
+```
 
-### 多容器实践与排查
+- `listen 80`：监听 Nginx 容器内部端口 `80`；Compose 再把主机端口 `8080` 映射到这里。
+- `location /api/`：匹配 API 路径并转给 `backend:8000`；`proxy_pass` 没有额外 URI 部分，原请求路径会传给后端。
+- `location /`：处理其他路径并转给 `web:5173`。
+- `proxy_set_header`：把原请求主机名和客户端地址传给上游服务。
 
-- **实践**：第 8 章的 Redis 示例使用 `redis` 和 `redisinsight` 两个服务；Redis Insight 通过 `redis:6379` 连接 Redis。
-- **找不到配置文件**：确认当前目录及文件名，或使用 `docker compose -f 文件路径 ...` 指定文件。
-- **端口冲突**：更换左侧宿主机端口，并同步更新访问地址；容器端口按服务实际监听端口填写。
-- **服务退出或连接失败**：先用 `docker compose ps -a` 和 `docker compose logs` 检查状态、日志、服务名及端口，再确认依赖是否就绪。
-- **需要更多示例**：参考原教程中的 Django、Rails、WordPress 和 LNMP 实践；生产环境还需单独处理凭据、备份和网络安全。
+`backend` 和 `web` 是 Compose 服务名，不要写成容器内的 `localhost`。前端请求路径、Nginx 的 `/api/` 前缀和后端 API 路由要一致。
 
-本章参考 [yeasy 和项目贡献者](https://github.com/yeasy/docker_practice)的《Docker 从入门到实践》[Docker Compose 章节](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/11_compose)及 [Docker Compose 官方文档](https://docs.docker.com/compose/)整理；原教程采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 许可。
+##### Python 后端
+
+**作用**：接收 Nginx 转发的 API 请求，并连接 PostgreSQL 读写数据。
+
+后端镜像由 `./backend` 中的 Dockerfile 构建，应用需要监听容器内的 `0.0.0.0:8000`。数据库连接地址来自 `DATABASE_URL`：
+
+```text
+postgresql+asyncpg://app:${POSTGRES_PASSWORD}@db:5432/appdb
+```
+
+从左到右依次是数据库类型和驱动、用户名、密码、主机、端口、数据库名。`db` 是 PostgreSQL 的 Compose 服务名，`5432` 是容器端口；`+asyncpg` 表示 SQLAlchemy 使用 asyncpg 驱动。实际项目使用其他数据库库或驱动时，要按其格式调整连接地址和环境变量名。
+
+Compose 会等数据库健康检查通过后再启动后端；应用仍应处理数据库启动失败或运行中断线的情况。
+
+##### PostgreSQL 数据库
+
+**作用**：保存后端需要持久化的关系型数据。
+
+Compose 中数据库服务名是 `db`，镜像是 `postgres:16`。服务名供其他容器连接；后端连接 `db:5432`。数据库名、用户名和密码通过 `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD` 提供，其中密码从同目录的 `.env` 读取。实际密码不要提交到共享仓库。
+
+数据库默认不发布主机端口，因为后端在 Compose 网络内可直接连接 `db:5432`。若要用主机上的数据库客户端连接，可把以下片段添加到 `services.db` 下：
+
+```yaml
+ports:
+  - "127.0.0.1:15432:5432"
+```
+
+这样主机客户端通过 `127.0.0.1:15432` 连接；容器之间仍使用 `db:5432`。数据库文件由前面说明的 `pgdata` 命名卷保存；`docker compose down` 默认保留数据，`docker compose down -v` 会删除项目卷。
+
+#### 启动、验证与清理
+
+等 `.env`、`compose.yaml`、`nginx/default.conf` 以及 `web/` 和 `backend/` 中需要的 Dockerfile 都准备好后，在 `compose.yaml` 所在目录按顺序执行：
+
+```bash
+docker compose config
+docker compose up -d --build
+docker compose ps
+docker compose logs --tail 50 nginx
+```
+
+- `docker compose config`：解析并校验 Compose 配置；解析结果可能包含密码等变量值，不要随意分享。
+- `docker compose up -d --build`：按需构建 `web`、`backend` 镜像，再创建并后台启动整组服务；`-d` 表示后台运行，`--build` 表示启动前构建镜像。
+- `docker compose ps`：查看各服务容器状态；预期服务进入运行状态。
+- `docker compose logs --tail 50 nginx`：查看 Nginx 最近 50 行日志；把 `nginx` 换成其他服务名可查看对应服务。
+
+浏览器访问 `http://127.0.0.1:8080/` 验证网页。练习结束后，在同一目录清理容器和网络：
+
+```bash
+docker compose down
+```
+
+`docker compose down` 默认保留 `pgdata`；不要随意加 `-v`，它会删除 PostgreSQL 数据卷。
+
+### 多服务通信与常见问题
+
+Compose 会为项目创建默认网络。同一网络中的服务可通过服务名互相访问：Nginx 连接 `web:5173` 或 `backend:8000`，后端连接 `db:5432`。容器里的 `localhost` 指当前容器自身。
+
+| 现象 | 检查方法 |
+| --- | --- |
+| 配置无法解析 | 在 Compose 文件目录运行 `docker compose config`，检查 YAML 缩进、字段位置和变量替换。 |
+| 前端或后端镜像构建失败 | 检查 `build` 目录是否存在、Dockerfile 是否齐全，以及构建日志。 |
+| 服务启动后退出 | 运行 `docker compose ps -a` 查看状态，再运行 `docker compose logs --tail 50 服务名` 查看日志。 |
+| 主机访问不到网页 | 检查 Nginx 的 `ports`、主机端口占用、`default.conf` 挂载和日志。 |
+| Nginx 返回 502 | 检查 `web`/`backend` 的服务名、容器端口、监听地址及启动日志。 |
+| 后端连不上数据库 | 检查 `DATABASE_URL` 中的 `db:5432`、数据库健康状态和环境变量。 |
+
+本章用通用服务目录和端口演示 Compose 结构，运行前需准备对应的前端和后端 Dockerfile。第 8 章保留实际项目的构建、Nginx 配置和多服务案例。
+
+本章参考 [Docker Compose 官方文档](https://docs.docker.com/compose/)及 [Docker Compose 应用模型](https://docs.docker.com/compose/intro/compose-application-model/)整理。YAML 使用空格缩进；命令以 Docker Compose V2 为例。
 
 ## 6 数据持久化
 
@@ -1248,7 +1287,7 @@ Dockerfile 和 Docker Compose 不是二选一：Dockerfile 描述如何构建应
 - **Dockerfile（面向镜像构建）**：纯文本构建配方，通过 `FROM` 选择基础镜像，再按需复制代码、安装依赖和设置启动命令；使用 `docker build` 构建镜像。
 - **Compose 文件（面向应用服务组合）**：使用 YAML 描述一个或多个服务，推荐文件名为 `compose.yaml`，也支持 `compose.yml`；旧项目还可能使用 `docker-compose.yaml` 或 `docker-compose.yml`。可配置镜像、端口、环境变量、数据卷、网络和服务依赖，例如把 Web 应用、数据库和缓存配置为不同服务。使用 `docker compose up` 启动，使用 `docker compose down` 移除容器和网络；数据卷默认保留。
 - **两者如何配合**：`build` 指定构建上下文，默认使用其中的 `Dockerfile`；`image` 指定镜像名称。自有应用可用 `build` 构建，依赖服务可直接用 `image` 指定现成镜像；同时配置两者时，`image` 也可作为构建结果的名称。Compose 不会取代 Dockerfile。
-- `depends_on` 可以声明服务依赖和启动顺序，但不保证依赖服务已经就绪；相关说明见第 5 章“常用配置项”。
+- `depends_on` 可以声明服务依赖和启动顺序，但不保证依赖服务已经就绪；相关说明见第 5 章“常用配置”。
 
 下面用一个独立示例说明：应用镜像由 Dockerfile 构建，缓存服务直接使用现成镜像。
 
