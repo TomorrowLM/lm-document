@@ -1070,7 +1070,7 @@ volumes:
   pgdata:
 ```
 
-声明名为 `pgdata` 的数据卷。它必须和服务挂载行左边的卷名一致；这是卷的声明，不是另一个挂载点。运行 `docker compose up -d` 时，Compose 会自动创建尚不存在的卷，不用手动指定 Docker 主机上的路径。命名卷是 Docker 数据卷的一种。
+声明名为 `pgdata` 的数据卷。**它必须和服务挂载行左边的卷名一致**；这是卷的声明，不是另一个挂载点。运行 `docker compose up -d` 时，Compose 会自动创建尚不存在的卷，不用手动指定 Docker 主机上的路径。命名卷是 Docker 数据卷的一种。
 
 容器内路径由镜像决定：Redis 使用 `/data`，PostgreSQL 18 使用 `/var/lib/postgresql`；两者可以各自挂载命名卷。PostgreSQL 18 的挂载路径见 [Docker 官方 PostgreSQL 镜像说明](https://hub.docker.com/_/postgres)。
 Compose 创建的命名卷可用 `docker volume ls` 查看，卷名通常带项目名前缀。`docker compose down` 默认保留命名卷；`docker compose down -v` 会删除项目卷和其中的数据。
