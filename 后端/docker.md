@@ -33,7 +33,13 @@
    - 查看状态与排查
    - 在运行中的容器执行命令
    - 停止、重启与删除
-5. [Docker Compose](#5-docker-compose)
+5. [数据持久化](#5-数据持久化)
+   - 概念
+   - 5.1 数据卷
+   - 5.2 挂载主机目录
+   - 5.3 tmpfs 挂载
+   - 本章小结
+6. [Docker Compose](#6-docker-compose)
    - Compose 是什么
    - 安装与检查
    - 完整配置总览
@@ -48,12 +54,6 @@
          - PostgreSQL 数据库
       - 启动、验证与清理
    - 多服务通信与常见问题
-6. [数据持久化](#6-数据持久化)
-   - 概念
-   - 6.1 数据卷
-   - 6.2 挂载主机目录
-   - 6.3 tmpfs 挂载
-   - 本章小结
 7. [网络与外部访问](#7-网络与外部访问)
    - 端口映射与访问地址
    - 主机防火墙和云服务器安全组
@@ -602,14 +602,14 @@ docker run --rm -e DEMO_NAME=learner alpine:3.22 printenv DEMO_NAME
 
 数据库容器需要把数据目录挂载到 Docker 数据卷。数据卷独立于容器的可写层，删除容器不会自动删除这个命名卷。
 
-依次创建数据卷并启动 PostgreSQL 16。两条命令分别占一行，第二条通过 `-v` 使用刚创建的数据卷：
+依次创建数据卷并启动 PostgreSQL 18。两条命令分别占一行，第二条通过 `-v` 使用刚创建的数据卷：
 
 ```bash
 docker volume create pgdata
-docker run -d --name pg-demo -e POSTGRES_PASSWORD=local-dev-password -p 127.0.0.1:15432:5432 -v pgdata:/var/lib/postgresql/data postgres:16
+docker run -d --name pg-demo -e POSTGRES_PASSWORD=local-dev-password -p 127.0.0.1:15432:5432 -v pgdata:/var/lib/postgresql postgres:18
 ```
 
-- `-v pgdata:/var/lib/postgresql/data`：冒号左边是数据卷名，右边是容器内的数据目录。
+- `-v pgdata:/var/lib/postgresql`：冒号左边是数据卷名，右边是 PostgreSQL 18 容器内的数据目录。
 - `POSTGRES_PASSWORD`：设置初始数据库密码；示例密码仅用于本地练习。
 - `-p 127.0.0.1:15432:5432`：把本机 `15432` 转发到容器内 PostgreSQL 的 `5432`，仅本机可连接。
 - 如果停止后要再次启动同一容器，使用 `docker start pg-demo`；不要重新运行同名容器。
@@ -660,7 +660,253 @@ docker rm docker-shell-demo
 `docker rm -f` 会强制停止并删除容器，可能中断服务。删除 PostgreSQL 容器不会自动删除命名卷 `pgdata`；不要运行 `docker volume rm pgdata`，除非确认其中的数据可以丢弃。
 
 本章基于 [yeasy 和项目贡献者](https://github.com/yeasy/docker_practice)的《Docker 从入门到实践》第五章[启动](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.1_run)、[守护态运行](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.2_daemon.md)、[终止](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.3_stop.md)、[进入容器](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.4_attach_exec.md)、[删除](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/5.6_rm.md)和[本章小结](https://yeasy.gitbook.io/docker_practice/di-yi-bu-fen-ru-men-pian/05_container/summary.md)整理改写，遵循 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 许可；命令行为结合 [Docker CLI 官方文档](https://docs.docker.com/reference/cli/docker/container/)核对。
-## 5 Docker Compose
+## 5 数据持久化
+
+### 概念
+
+容器的可写层跟随容器生命周期：容器停止或重启时通常保留，删除容器后会被删除。需要长期保存的数据应放在数据卷或绑定挂载中，并另外备份；`tmpfs` 只用于临时数据。
+
+| 类型 | 存储位置 | 主要区别 | 作用 | 常见使用场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| 数据卷（Volume） | Docker 管理的位置 | 生命周期独立于容器；删除卷前数据会保留 | 持久化并供容器复用数据 | 数据库、长期应用数据、容器间共享 |
+| 绑定挂载（Bind Mount） | Docker 守护进程所在主机的指定路径 | 主机直接管理文件；依赖主机路径 | 在主机与容器间共享文件 | 开发代码、配置文件、日志 |
+| `tmpfs` | 内存文件系统 | 临时存储；容器停止后数据消失 | 快速保存非持久化数据 | 缓存、会话数据、中间文件 |
+
+### 5.1 数据卷
+
+#### 5.1.1 概念
+
+数据卷（Volume）是 Docker 管理的存储区，生命周期独立于容器。删除容器后，卷通常仍保留，可挂载给新容器继续使用。
+
+挂载会把数据卷接到容器内的目录。Docker 不识别卷里的文件属于什么应用，只负责提供存储；应用决定写什么数据、写到哪个目录：
+
+- **卷名**：例如 `demo-data`，用于让 Docker 找到这个卷。
+- **容器内路径**：例如 `/data`，应用在这个目录读写数据。
+- **Docker 主机上的存储位置**：Linux Docker Engine 通常显示为 `/var/lib/docker/volumes/demo-data/_data`，可用 `docker volume inspect demo-data` 查看。
+
+例如，Redis 开启持久化后，会按自身配置把数据文件写入数据目录。只有把这个目录挂载到数据卷，Docker 才会通过该卷保存这些文件；如果 Redis 写到未挂载的目录，数据卷不会自动包含它们。
+
+```bash
+# 创建名为 demo-data 的数据卷
+docker volume create demo-data
+
+# 查看数据卷在 Docker 主机上的存储位置
+docker volume inspect demo-data --format '{{.Mountpoint}}'
+```
+
+- Docker Desktop 通常把卷保存在其 Linux 虚拟机或 WSL 环境中，因此 `Mountpoint` 不一定是 Windows 文件管理器中可直接打开的路径。不要手动修改 Docker 管理的卷目录。
+- **Compose 创建的数据卷通常带有项目名前缀**。更改项目名后，Compose 可能会使用另一个卷；需要沿用原数据时，应保持项目名和卷名一致。
+
+#### 5.1.2 数据卷的特性
+
+- 多个容器可以挂载同一个卷，修改通常能被其他容器看到；并发读写由应用负责协调。
+- 卷中的数据不会写回镜像，也不会因为删除容器而自动删除。
+- 数据经卷挂载路径直接读写，实际性能受卷驱动和宿主机文件系统影响；性能敏感场景应按工作负载实测。
+
+#### 5.1.3 数据卷与容器存储层
+
+| 存储位置 | 生命周期 | 适合保存 |
+| :--- | :--- | :--- |
+| 容器可写层 | 随容器；删除容器时一并删除 | 临时文件、可重新生成的数据 |
+| 数据卷 | 独立于容器，直到卷被删除 | 数据库和其他重要应用数据 |
+
+#### 5.1.4 常用命令
+
+表格中的“卷名”“镜像名”等为占位内容，执行前替换为实际值。
+
+| 用途 | 命令 |
+| :--- | :--- |
+| 创建数据卷 | `docker volume create 卷名` |
+| 查看数据卷 | `docker volume ls` |
+| 查看卷信息 | `docker volume inspect 卷名` |
+| 挂载到容器 | `docker run --mount type=volume,source=卷名,target=/data 镜像名 命令` |
+| 删除未使用卷 | `docker volume rm 卷名` |
+| 清理未使用卷 | `docker volume prune` |
+
+以下示例按创建查看、挂载读写和清理分组；执行前将占位名称替换为自己的练习值。
+
+##### 创建与查看
+
+```bash
+docker volume create demo-data
+docker volume ls
+docker volume inspect demo-data
+```
+
+- `create` 创建数据卷；同名卷已存在时会复用，不会清空。
+- `inspect` 中的 `Driver` 表示卷驱动，`Mountpoint` 是驱动提供的存储位置；容器内挂载到哪里可通过 `docker inspect 容器名` 查看，见上面的路径示例。
+
+##### 挂载与读取
+
+```bash
+docker run --rm --mount type=volume,src=demo-data,dst=/data alpine:3.22 sh -c 'echo hello > /data/example.txt'
+docker run --rm --mount type=volume,src=demo-data,dst=/data,readonly alpine:3.22 cat /data/example.txt
+```
+
+- `src` 是卷名，`dst` 是容器内路径；卷不存在时 Docker 会创建它。空卷首次挂载到镜像中的非空目录时，Docker 默认可复制该目录内容；不需要复制时可设置 `volume-nocopy`。
+- `readonly` 表示只读；简写形式为 `-v demo-data:/data:ro`。
+- `--mount` 键值明确，通常更易读；`-v` 更短。两者挂载数据卷时都会创建不存在的卷。
+
+##### 适用场景
+
+- **数据库数据**：把数据库的数据目录挂到卷；删除并重建容器时继续挂载同一卷。
+- **多个容器共享文件**：读写容器挂载相同卷；确认应用支持并发访问。
+- **配置或日志**：可放在卷中长期保留；如果需要直接从宿主机编辑，考虑绑定挂载。
+
+##### 删除与清理
+
+```bash
+docker volume rm demo-data
+docker volume ls --filter dangling=true
+docker volume prune
+```
+
+- `volume rm` 删除指定的未使用卷；`volume prune` 默认清理未使用的匿名卷，`--all` 会把未使用的命名卷也纳入清理范围，详见 [Docker 官方命令说明](https://docs.docker.com/reference/cli/docker/volume/prune/)。
+- 删除前先核对卷名并备份重要数据；“未使用”不代表数据没有价值，不要随意加 `-f`。
+- `docker rm -v` 主要清理关联的匿名卷；不要把它当作删除命名卷的替代命令。
+
+#### 5.1.5 备份与恢复
+
+- 备份前停止所有写入该卷的应用；用临时容器只读挂载卷，并将归档写到宿主机目录。
+- 恢复时使用新的空卷解压，检查文件和权限后再让应用使用。
+- 重要数据应验证恢复结果；数据库优先使用数据库自身的一致性备份工具。完整命令见[第 9 章](#9-备份与迁移)。
+
+#### 5.1.6 数据卷与绑定挂载
+
+| 对比项 | 数据卷（Volume） | 绑定挂载（Bind Mount） |
+| :--- | :--- | :--- |
+| 管理方式 | Docker 管理 | 用户指定并管理宿主机路径 |
+| 位置 | Docker 卷驱动管理的位置 | Docker 守护进程所在主机的指定路径 |
+| 常见用途 | 生产数据、数据库文件 | 开发代码、配置文件、需要直接访问的文件 |
+| 可移植性 | 通常较好 | 依赖主机目录结构 |
+| 备份与迁移 | 需要通过 Docker 或临时容器处理 | 可用宿主机工具访问和复制 |
+
+#### 5.1.7 常见问题
+
+- 查看容器挂载：`docker inspect 容器名 --format '{{json .Mounts}}'`。
+- 查看卷的驱动和位置：`docker volume inspect 卷名`；不要直接编辑 `Mountpoint` 下的文件。
+- 跨主机迁移时，备份卷数据、传输归档，再恢复到目标主机的新卷；不要只迁移镜像。
+
+### 5.2 绑定挂载（主机目录）
+
+#### 5.2.1 什么是绑定挂载
+
+绑定挂载（Bind Mount）把 **Docker 守护进程所在主机**上的文件或目录映射到容器。远程 Docker 的主机路径是远程服务器上的路径，不一定是运行 Docker 命令的电脑路径。挂载会遮住容器目标路径原有的内容，挂载前先确认目标路径。
+
+#### 5.2.2 绑定挂载与数据卷
+
+- 开发时同步代码、共享配置或直接读取日志，通常选绑定挂载。
+- 数据库和生产环境的持久化数据，通常优先选数据卷。
+- 绑定挂载依赖主机路径；数据卷由 Docker 管理，跨环境使用通常更方便。
+
+#### 5.2.3 基本语法
+
+`--mount` 写法更明确，主机源路径必须存在；`-v` 是简写，路径不存在时通常会在 Docker 主机上自动创建一个目录。
+
+Linux/bash：
+
+```bash
+mkdir ./docker-bind-demo
+docker run --rm --mount "type=bind,source=$(pwd)/docker-bind-demo,target=/data,readonly" alpine:3.22 ls -la /data
+```
+
+Windows PowerShell：
+
+```powershell
+New-Item -ItemType Directory -Path .\docker-bind-demo
+$bindPath = (Resolve-Path .\docker-bind-demo).Path
+docker run --rm --mount "type=bind,source=$bindPath,target=/data,readonly" alpine:3.22 ls -la /data
+```
+
+`-v /主机绝对路径:/容器路径[:ro]` 是简写形式。使用前确认源路径和文件类型，避免路径写错后挂载到意外目录。
+
+#### 5.2.4 使用场景
+
+- **开发代码**：把主机代码目录挂入容器，保存文件后容器可读取更新。
+- **配置文件**：只读挂载可以避免容器修改主机配置。
+- **日志文件**：将容器生成的日志写入主机目录，便于查看和收集。
+- **SSH 密钥等敏感文件**：只读只能阻止修改，不能阻止容器读取或泄露；不要轻易挂载。
+
+#### 5.2.5 只读挂载
+
+```bash
+docker run --rm --mount "type=bind,source=/宿主机目录,target=/data,readonly" alpine:3.22 ls /data
+```
+
+只读挂载限制容器写入，但容器仍可读取文件；只挂载应用必需的最小范围。
+
+#### 5.2.6 挂载单个文件
+
+主机源文件必须存在。若编辑器通过“创建新文件并替换旧文件”的方式保存，容器可能仍看到旧文件；可检查挂载并重新创建容器，或改为挂载整个目录。
+
+#### 5.2.7 查看挂载信息
+
+```bash
+docker inspect 容器名 --format '{{json .Mounts}}'
+```
+
+重点看 `Type`、`Source`、`Destination` 和 `RW`：分别表示类型、主机源路径、容器目标路径及是否可写。
+
+#### 5.2.8 常见问题
+
+- **路径不存在**：`--mount` 会报错；先在 Docker 守护进程所在主机确认目录或文件存在。
+- **权限不足**：检查容器运行用户、UID/GID 和主机权限；只授予必需权限，不要盲目递归放宽权限或改用 root。
+- **Docker Desktop 文件访问慢**：绑定挂载需要经过主机与 Linux 环境的文件共享；大量文件读写时，可比较数据卷或调整文件共享方案。
+
+#### 5.2.9 最佳实践
+
+- 开发代码和配置按需使用绑定挂载；配置优先只读。
+- 生产持久化数据优先使用数据卷；只挂载应用实际需要的目录。
+- 不要挂载主机根目录、Docker socket 或无关敏感目录。
+
+### 5.3 tmpfs 挂载
+
+#### 5.3.1 适用场景
+
+`tmpfs` 把临时文件放在内存文件系统中，适合缓存、会话数据和短暂的中间文件；不适合需要持久化的数据。它要求 Linux 守护进程。
+
+#### 5.3.2 基本用法
+
+```bash
+docker run --rm --mount type=tmpfs,dst=/cache,tmpfs-size=16777216 alpine:3.22 sh -c 'echo hello > /cache/example.txt && cat /cache/example.txt'
+```
+
+`tmpfs-size=16777216` 表示最多 16 MiB；简单场景也可写作 `--tmpfs /cache:size=16m`。
+
+#### 5.3.3 注意事项
+
+- 容器停止后，`tmpfs` 中的数据会消失；它不用于跨容器共享或跨重启缓存。
+- 数据占用内存，设置大小不会增加容器的内存上限；按需限制大小。
+- 系统可能使用交换空间，因此不能把 `tmpfs` 当作“绝不会写入磁盘”的安全保证。
+
+#### 5.3.4 与数据卷、绑定挂载对比
+
+| 类型 | 数据位置 | 容器停止后保留 | 常见用途 |
+| :--- | :--- | :--- | :--- |
+| 数据卷 | Docker 管理的位置 | 是，直到卷被删除 | 数据库、长期应用数据 |
+| 绑定挂载 | Docker 主机指定路径 | 主机文件通常保留 | 开发代码、配置、日志 |
+| `tmpfs` | 内存文件系统 | 否 | 临时缓存、中间数据 |
+
+### 本章小结
+
+1. **要长期保留**：优先选数据卷；需要从主机直接访问文件时选绑定挂载。
+2. **只需临时存放**：可选 `tmpfs`，但容器停止后数据会消失。
+3. **排查挂载**：使用 `docker inspect` 查看容器挂载，使用 `docker volume inspect` 查看卷信息。
+4. **删除或迁移前**：先确认目标并备份；持久化不等于备份，清理未使用卷也可能删除仍有价值的数据。
+
+常用数据卷命令：
+
+```bash
+docker volume create 卷名
+docker volume ls
+docker volume inspect 卷名
+docker volume rm 卷名
+docker volume prune
+```
+
+本节依据 [《Docker 从入门到实践》第 8 章：数据管理](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data)及其[数据卷](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data/8.1_volume.md)、[挂载主机目录](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data/8.2_bind-mounts.md)、[tmpfs 挂载](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data/8.3_tmpfs.md)、[本章小结](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data/summary.md)整理改写；原教程采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 许可。
+
+## 6 Docker Compose
 
 ### Compose 是什么
 
@@ -675,7 +921,7 @@ services:
   web:
     image: nginx:stable-alpine
   db:
-    image: postgres:16
+    image: postgres:18
 ```
 
 - **服务（service）**：`web` 和 `db` 是服务名。每个服务下面写它要用什么镜像或如何构建，以及端口、环境变量、挂载等设置。服务是配置单位，不等同于容器。
@@ -761,13 +1007,13 @@ services:
     restart: unless-stopped
 
   db:
-    image: postgres:16
+    image: postgres:18
     environment:
       POSTGRES_DB: appdb
       POSTGRES_USER: app
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U app -d appdb"]
       interval: 5s
@@ -795,13 +1041,39 @@ volumes:
 
 ##### 本配置中三处 `volumes` 的区别
 
-| YAML 位置 | 示例 | 作用 |
-| --- | --- | --- |
-| `services.nginx.volumes` | `./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro` | 绑定挂载：把项目目录中的主机文件挂到 Nginx 容器路径；`ro` 表示容器只读。 |
-| `services.db.volumes` | `pgdata:/var/lib/postgresql/data` | 挂载命名卷：把卷 `pgdata` 接到 PostgreSQL 容器的数据目录。冒号左侧是卷名，右侧是容器内路径。 |
-| 顶层 `volumes.pgdata` | `pgdata:` | 声明 Compose 项目要创建和管理名为 `pgdata` 的命名卷；这里不写容器路径。 |
+数据库把文件写在容器里的数据目录。要让容器删除或重建后仍能找到这些文件，就要把这个目录接到持久化存储上。
 
-`services.db.volumes` 左侧的 `pgdata` 必须和顶层 `volumes.pgdata` 同名。前者负责“挂到哪里”，后者负责“声明哪个卷”。绑定挂载使用主机路径；命名卷由 Docker 管理，适合保存数据库文件。
+先看 Compose 中与挂载有关的片段。这里只展示 `volumes`，省略了其他服务配置：
+
+```yaml
+services:
+  nginx:
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+  db:
+    volumes:
+      - pgdata:/var/lib/postgresql
+
+volumes:
+  pgdata:
+```
+
+这两种挂载行的**右边都是容器内路径**，左边的来源不同：
+
+- **命名卷**：`pgdata:/var/lib/postgresql`，按“卷名:容器内路径”读。`pgdata` 是 Docker 管理的卷名，`/var/lib/postgresql` 是 PostgreSQL 18 容器内的目录。
+- **绑定挂载**：`./data:/var/lib/postgresql`，按“宿主机路径:容器内路径”读。`./data` 是电脑上的目录，相对于 `compose.yaml`；PostgreSQL 写入的数据会保存在这里。Nginx 的 `./nginx/default.conf:...` 也是绑定挂载。
+
+顶层的：
+
+```yaml
+volumes:
+  pgdata:
+```
+
+声明名为 `pgdata` 的数据卷。它必须和服务挂载行左边的卷名一致；这是卷的声明，不是另一个挂载点。运行 `docker compose up -d` 时，Compose 会自动创建尚不存在的卷，不用手动指定 Docker 主机上的路径。命名卷是 Docker 数据卷的一种。
+
+容器内路径由镜像决定：Redis 使用 `/data`，PostgreSQL 18 使用 `/var/lib/postgresql`；两者可以各自挂载命名卷。PostgreSQL 18 的挂载路径见 [Docker 官方 PostgreSQL 镜像说明](https://hub.docker.com/_/postgres)。
+Compose 创建的命名卷可用 `docker volume ls` 查看，卷名通常带项目名前缀。`docker compose down` 默认保留命名卷；`docker compose down -v` 会删除项目卷和其中的数据。
 
 #### 服务职责与请求链路
 
@@ -863,7 +1135,7 @@ Compose 会等数据库健康检查通过后再启动后端；应用仍应处理
 
 **作用**：保存后端需要持久化的关系型数据。
 
-Compose 中数据库服务名是 `db`，镜像是 `postgres:16`。服务名供其他容器连接；后端连接 `db:5432`。数据库名、用户名和密码通过 `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD` 提供，其中密码从同目录的 `.env` 读取。实际密码不要提交到共享仓库。
+Compose 中数据库服务名是 `db`，镜像是 `postgres:18`。服务名供其他容器连接；后端连接 `db:5432`。数据库名、用户名和密码通过 `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD` 提供，其中密码从同目录的 `.env` 读取。实际密码不要提交到共享仓库。
 
 数据库默认不发布主机端口，因为后端在 Compose 网络内可直接连接 `db:5432`。若要用主机上的数据库客户端连接，可把以下片段添加到 `services.db` 下：
 
@@ -914,252 +1186,6 @@ Compose 会为项目创建默认网络。同一网络中的服务可通过服务
 本章用通用服务目录和端口演示 Compose 结构，运行前需准备对应的前端和后端 Dockerfile。第 8 章保留实际项目的构建、Nginx 配置和多服务案例。
 
 本章参考 [Docker Compose 官方文档](https://docs.docker.com/compose/)及 [Docker Compose 应用模型](https://docs.docker.com/compose/intro/compose-application-model/)整理。YAML 使用空格缩进；命令以 Docker Compose V2 为例。
-
-## 6 数据持久化
-
-### 概念
-
-容器的可写层跟随容器生命周期：容器停止或重启时通常保留，删除容器后会被删除。需要长期保存的数据应放在数据卷或绑定挂载中，并另外备份；`tmpfs` 只用于临时数据。
-
-| 类型 | 存储位置 | 主要区别 | 作用 | 常见使用场景 |
-| :--- | :--- | :--- | :--- | :--- |
-| 数据卷（Volume） | Docker 管理的位置 | 生命周期独立于容器；删除卷前数据会保留 | 持久化并供容器复用数据 | 数据库、长期应用数据、容器间共享 |
-| 绑定挂载（Bind Mount） | Docker 守护进程所在主机的指定路径 | 主机直接管理文件；依赖主机路径 | 在主机与容器间共享文件 | 开发代码、配置文件、日志 |
-| `tmpfs` | 内存文件系统 | 临时存储；容器停止后数据消失 | 快速保存非持久化数据 | 缓存、会话数据、中间文件 |
-
-### 6.1 数据卷
-
-#### 6.1.1 概念
-
-数据卷（Volume）是 Docker 管理的存储区，生命周期独立于容器。删除容器后，卷通常仍保留，可挂载给新容器继续使用。
-
-挂载会把数据卷接到容器内的目录。Docker 不识别卷里的文件属于什么应用，只负责提供存储；应用决定写什么数据、写到哪个目录：
-
-- **卷名**：例如 `demo-data`，用于让 Docker 找到这个卷。
-- **容器内路径**：例如 `/data`，应用在这个目录读写数据。
-- **Docker 主机上的存储位置**：Linux Docker Engine 通常显示为 `/var/lib/docker/volumes/demo-data/_data`，可用 `docker volume inspect demo-data` 查看。
-
-例如，Redis 开启持久化后，会按自身配置把数据文件写入数据目录。只有把这个目录挂载到数据卷，Docker 才会通过该卷保存这些文件；如果 Redis 写到未挂载的目录，数据卷不会自动包含它们。
-
-```bash
-# 创建名为 demo-data 的数据卷
-docker volume create demo-data
-
-# 查看数据卷在 Docker 主机上的存储位置
-docker volume inspect demo-data --format '{{.Mountpoint}}'
-```
-
-- Docker Desktop 通常把卷保存在其 Linux 虚拟机或 WSL 环境中，因此 `Mountpoint` 不一定是 Windows 文件管理器中可直接打开的路径。不要手动修改 Docker 管理的卷目录。
-- **Compose 创建的数据卷通常带有项目名前缀**。更改项目名后，Compose 可能会使用另一个卷；需要沿用原数据时，应保持项目名和卷名一致。
-
-#### 6.1.2 数据卷的特性
-
-- 多个容器可以挂载同一个卷，修改通常能被其他容器看到；并发读写由应用负责协调。
-- 卷中的数据不会写回镜像，也不会因为删除容器而自动删除。
-- 数据经卷挂载路径直接读写，实际性能受卷驱动和宿主机文件系统影响；性能敏感场景应按工作负载实测。
-
-#### 6.1.3 数据卷与容器存储层
-
-| 存储位置 | 生命周期 | 适合保存 |
-| :--- | :--- | :--- |
-| 容器可写层 | 随容器；删除容器时一并删除 | 临时文件、可重新生成的数据 |
-| 数据卷 | 独立于容器，直到卷被删除 | 数据库和其他重要应用数据 |
-
-#### 6.1.4 常用命令
-
-表格中的“卷名”“镜像名”等为占位内容，执行前替换为实际值。
-
-| 用途 | 命令 |
-| :--- | :--- |
-| 创建数据卷 | `docker volume create 卷名` |
-| 查看数据卷 | `docker volume ls` |
-| 查看卷信息 | `docker volume inspect 卷名` |
-| 挂载到容器 | `docker run --mount type=volume,source=卷名,target=/data 镜像名 命令` |
-| 删除未使用卷 | `docker volume rm 卷名` |
-| 清理未使用卷 | `docker volume prune` |
-
-以下示例按创建查看、挂载读写和清理分组；执行前将占位名称替换为自己的练习值。
-
-##### 创建与查看
-
-```bash
-docker volume create demo-data
-docker volume ls
-docker volume inspect demo-data
-```
-
-- `create` 创建数据卷；同名卷已存在时会复用，不会清空。
-- `inspect` 中的 `Driver` 表示卷驱动，`Mountpoint` 是驱动提供的存储位置；容器内挂载到哪里可通过 `docker inspect 容器名` 查看，见上面的路径示例。
-
-##### 挂载与读取
-
-```bash
-docker run --rm --mount type=volume,src=demo-data,dst=/data alpine:3.22 sh -c 'echo hello > /data/example.txt'
-docker run --rm --mount type=volume,src=demo-data,dst=/data,readonly alpine:3.22 cat /data/example.txt
-```
-
-- `src` 是卷名，`dst` 是容器内路径；卷不存在时 Docker 会创建它。空卷首次挂载到镜像中的非空目录时，Docker 默认可复制该目录内容；不需要复制时可设置 `volume-nocopy`。
-- `readonly` 表示只读；简写形式为 `-v demo-data:/data:ro`。
-- `--mount` 键值明确，通常更易读；`-v` 更短。两者挂载数据卷时都会创建不存在的卷。
-
-##### 适用场景
-
-- **数据库数据**：把数据库的数据目录挂到卷；删除并重建容器时继续挂载同一卷。
-- **多个容器共享文件**：读写容器挂载相同卷；确认应用支持并发访问。
-- **配置或日志**：可放在卷中长期保留；如果需要直接从宿主机编辑，考虑绑定挂载。
-
-##### 删除与清理
-
-```bash
-docker volume rm demo-data
-docker volume ls --filter dangling=true
-docker volume prune
-```
-
-- `volume rm` 删除指定的未使用卷；`volume prune` 默认清理未使用的匿名卷，`--all` 会把未使用的命名卷也纳入清理范围，详见 [Docker 官方命令说明](https://docs.docker.com/reference/cli/docker/volume/prune/)。
-- 删除前先核对卷名并备份重要数据；“未使用”不代表数据没有价值，不要随意加 `-f`。
-- `docker rm -v` 主要清理关联的匿名卷；不要把它当作删除命名卷的替代命令。
-
-#### 6.1.5 备份与恢复
-
-- 备份前停止所有写入该卷的应用；用临时容器只读挂载卷，并将归档写到宿主机目录。
-- 恢复时使用新的空卷解压，检查文件和权限后再让应用使用。
-- 重要数据应验证恢复结果；数据库优先使用数据库自身的一致性备份工具。完整命令见[第 9 章](#9-备份与迁移)。
-
-#### 6.1.6 数据卷与绑定挂载
-
-| 对比项 | 数据卷（Volume） | 绑定挂载（Bind Mount） |
-| :--- | :--- | :--- |
-| 管理方式 | Docker 管理 | 用户指定并管理宿主机路径 |
-| 位置 | Docker 卷驱动管理的位置 | Docker 守护进程所在主机的指定路径 |
-| 常见用途 | 生产数据、数据库文件 | 开发代码、配置文件、需要直接访问的文件 |
-| 可移植性 | 通常较好 | 依赖主机目录结构 |
-| 备份与迁移 | 需要通过 Docker 或临时容器处理 | 可用宿主机工具访问和复制 |
-
-#### 6.1.7 常见问题
-
-- 查看容器挂载：`docker inspect 容器名 --format '{{json .Mounts}}'`。
-- 查看卷的驱动和位置：`docker volume inspect 卷名`；不要直接编辑 `Mountpoint` 下的文件。
-- 跨主机迁移时，备份卷数据、传输归档，再恢复到目标主机的新卷；不要只迁移镜像。
-
-### 6.2 绑定挂载（主机目录）
-
-#### 6.2.1 什么是绑定挂载
-
-绑定挂载（Bind Mount）把 **Docker 守护进程所在主机**上的文件或目录映射到容器。远程 Docker 的主机路径是远程服务器上的路径，不一定是运行 Docker 命令的电脑路径。挂载会遮住容器目标路径原有的内容，挂载前先确认目标路径。
-
-#### 6.2.2 绑定挂载与数据卷
-
-- 开发时同步代码、共享配置或直接读取日志，通常选绑定挂载。
-- 数据库和生产环境的持久化数据，通常优先选数据卷。
-- 绑定挂载依赖主机路径；数据卷由 Docker 管理，跨环境使用通常更方便。
-
-#### 6.2.3 基本语法
-
-`--mount` 写法更明确，主机源路径必须存在；`-v` 是简写，路径不存在时通常会在 Docker 主机上自动创建一个目录。
-
-Linux/bash：
-
-```bash
-mkdir ./docker-bind-demo
-docker run --rm --mount "type=bind,source=$(pwd)/docker-bind-demo,target=/data,readonly" alpine:3.22 ls -la /data
-```
-
-Windows PowerShell：
-
-```powershell
-New-Item -ItemType Directory -Path .\docker-bind-demo
-$bindPath = (Resolve-Path .\docker-bind-demo).Path
-docker run --rm --mount "type=bind,source=$bindPath,target=/data,readonly" alpine:3.22 ls -la /data
-```
-
-`-v /主机绝对路径:/容器路径[:ro]` 是简写形式。使用前确认源路径和文件类型，避免路径写错后挂载到意外目录。
-
-#### 6.2.4 使用场景
-
-- **开发代码**：把主机代码目录挂入容器，保存文件后容器可读取更新。
-- **配置文件**：只读挂载可以避免容器修改主机配置。
-- **日志文件**：将容器生成的日志写入主机目录，便于查看和收集。
-- **SSH 密钥等敏感文件**：只读只能阻止修改，不能阻止容器读取或泄露；不要轻易挂载。
-
-#### 6.2.5 只读挂载
-
-```bash
-docker run --rm --mount "type=bind,source=/宿主机目录,target=/data,readonly" alpine:3.22 ls /data
-```
-
-只读挂载限制容器写入，但容器仍可读取文件；只挂载应用必需的最小范围。
-
-#### 6.2.6 挂载单个文件
-
-主机源文件必须存在。若编辑器通过“创建新文件并替换旧文件”的方式保存，容器可能仍看到旧文件；可检查挂载并重新创建容器，或改为挂载整个目录。
-
-#### 6.2.7 查看挂载信息
-
-```bash
-docker inspect 容器名 --format '{{json .Mounts}}'
-```
-
-重点看 `Type`、`Source`、`Destination` 和 `RW`：分别表示类型、主机源路径、容器目标路径及是否可写。
-
-#### 6.2.8 常见问题
-
-- **路径不存在**：`--mount` 会报错；先在 Docker 守护进程所在主机确认目录或文件存在。
-- **权限不足**：检查容器运行用户、UID/GID 和主机权限；只授予必需权限，不要盲目递归放宽权限或改用 root。
-- **Docker Desktop 文件访问慢**：绑定挂载需要经过主机与 Linux 环境的文件共享；大量文件读写时，可比较数据卷或调整文件共享方案。
-
-#### 6.2.9 最佳实践
-
-- 开发代码和配置按需使用绑定挂载；配置优先只读。
-- 生产持久化数据优先使用数据卷；只挂载应用实际需要的目录。
-- 不要挂载主机根目录、Docker socket 或无关敏感目录。
-
-### 6.3 tmpfs 挂载
-
-#### 6.3.1 适用场景
-
-`tmpfs` 把临时文件放在内存文件系统中，适合缓存、会话数据和短暂的中间文件；不适合需要持久化的数据。它要求 Linux 守护进程。
-
-#### 6.3.2 基本用法
-
-```bash
-docker run --rm --mount type=tmpfs,dst=/cache,tmpfs-size=16777216 alpine:3.22 sh -c 'echo hello > /cache/example.txt && cat /cache/example.txt'
-```
-
-`tmpfs-size=16777216` 表示最多 16 MiB；简单场景也可写作 `--tmpfs /cache:size=16m`。
-
-#### 6.3.3 注意事项
-
-- 容器停止后，`tmpfs` 中的数据会消失；它不用于跨容器共享或跨重启缓存。
-- 数据占用内存，设置大小不会增加容器的内存上限；按需限制大小。
-- 系统可能使用交换空间，因此不能把 `tmpfs` 当作“绝不会写入磁盘”的安全保证。
-
-#### 6.3.4 与数据卷、绑定挂载对比
-
-| 类型 | 数据位置 | 容器停止后保留 | 常见用途 |
-| :--- | :--- | :--- | :--- |
-| 数据卷 | Docker 管理的位置 | 是，直到卷被删除 | 数据库、长期应用数据 |
-| 绑定挂载 | Docker 主机指定路径 | 主机文件通常保留 | 开发代码、配置、日志 |
-| `tmpfs` | 内存文件系统 | 否 | 临时缓存、中间数据 |
-
-### 本章小结
-
-1. **要长期保留**：优先选数据卷；需要从主机直接访问文件时选绑定挂载。
-2. **只需临时存放**：可选 `tmpfs`，但容器停止后数据会消失。
-3. **排查挂载**：使用 `docker inspect` 查看容器挂载，使用 `docker volume inspect` 查看卷信息。
-4. **删除或迁移前**：先确认目标并备份；持久化不等于备份，清理未使用卷也可能删除仍有价值的数据。
-
-常用数据卷命令：
-
-```bash
-docker volume create 卷名
-docker volume ls
-docker volume inspect 卷名
-docker volume rm 卷名
-docker volume prune
-```
-
-本节依据 [《Docker 从入门到实践》第 8 章：数据管理](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data)及其[数据卷](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data/8.1_volume.md)、[挂载主机目录](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data/8.2_bind-mounts.md)、[tmpfs 挂载](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data/8.3_tmpfs.md)、[本章小结](https://yeasy.gitbook.io/docker_practice/di-er-bu-fen-jin-jie-pian/08_data/summary.md)整理改写；原教程采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 许可。
 
 ## 7 网络与外部访问
 
@@ -1287,7 +1313,7 @@ Dockerfile 和 Docker Compose 不是二选一：Dockerfile 描述如何构建应
 - **Dockerfile（面向镜像构建）**：纯文本构建配方，通过 `FROM` 选择基础镜像，再按需复制代码、安装依赖和设置启动命令；使用 `docker build` 构建镜像。
 - **Compose 文件（面向应用服务组合）**：使用 YAML 描述一个或多个服务，推荐文件名为 `compose.yaml`，也支持 `compose.yml`；旧项目还可能使用 `docker-compose.yaml` 或 `docker-compose.yml`。可配置镜像、端口、环境变量、数据卷、网络和服务依赖，例如把 Web 应用、数据库和缓存配置为不同服务。使用 `docker compose up` 启动，使用 `docker compose down` 移除容器和网络；数据卷默认保留。
 - **两者如何配合**：`build` 指定构建上下文，默认使用其中的 `Dockerfile`；`image` 指定镜像名称。自有应用可用 `build` 构建，依赖服务可直接用 `image` 指定现成镜像；同时配置两者时，`image` 也可作为构建结果的名称。Compose 不会取代 Dockerfile。
-- `depends_on` 可以声明服务依赖和启动顺序，但不保证依赖服务已经就绪；相关说明见第 5 章“常用配置”。
+- `depends_on` 可以声明服务依赖和启动顺序，但不保证依赖服务已经就绪；相关说明见第 6 章“Docker Compose”。
 
 下面用一个独立示例说明：应用镜像由 Dockerfile 构建，缓存服务直接使用现成镜像。
 
