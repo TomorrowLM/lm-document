@@ -1,80 +1,129 @@
 # 数据库通用知识
 
-本章概览常见数据库模型和数据存储系统，并把“跨模型关注点”与“关系型数据库概念”分开。这里不穷举每个产品的命令；具体能力、术语和限制以目标产品的官方资料为准。
+本章从“为什么需要数据库”开始，用一张简单的学生表认识表、行、列和基本操作；再学习关系、查询、索引与事务，最后比较常见数据库模型并了解应用如何访问数据库。SQL 示例用于关系型数据库，具体语法和能力以产品为准。
 
-## 1. 数据库系统与数据管理
+## 1. 为什么需要数据库
 
-数据库管理系统（DBMS）负责管理数据以及应用对数据的访问。数据库通常提供持久化、查询、并发访问、权限和备份等能力，但具体能力的范围和实现取决于产品。客户端、驱动或软件开发工具包（SDK）把应用请求送到数据库服务端；有些系统也以嵌入式库的形式运行，不一定采用独立服务进程。
+程序运行时可以把数据放在内存里，但程序退出后，内存中的数据通常就消失了；多个应用进程也不会自动共享各自的内存。数据库管理系统（DBMS）是管理数据及访问权限的软件；数据库则是它组织和保存的数据及其结构。应用借助 DBMS 在不同运行期间读取数据，也可以让多个进程访问同一份持久化记录。
 
-选择数据存储时，先看需要保存的数据形态和访问方式：例如按键精确读取、复杂关联查询、全文检索、时间范围聚合或相似度搜索。延迟、吞吐量、一致性、数据规模、成本、安全与运维能力也会影响选择。一个应用可以组合多种存储，但每增加一种都要承担同步、备份和监控成本。
+应用一般通过客户端、驱动或软件开发工具包（SDK）向数据库发送请求。数据库可以是独立服务，也可以是嵌入应用的本地数据库库。数据库的并发、备份和故障恢复能力随产品而异，选型时要按需求核实。
 
-## 2. 常见数据库模型与专用系统
+## 2. 从一张表开始：保存和读写记录
 
-不同系统组织数据和回答查询的方式不同。以下是常见类别，不是互斥的产品清单：
+先用关系型数据库作入门例子。数据库包含表；表由列和行组成：列说明字段及其类型，行保存一条记录。数据库或 schema 用于组织表，具体层级和术语因产品而异。
 
-| 类别 | 数据组织方式 | 常见访问场景 |
-| --- | --- | --- |
-| 关系型数据库 | 表、行、列；用键和约束表达关系 | 多表关联、结构化查询和事务，例如 MySQL、PostgreSQL、SQL Server、Oracle、SQLite |
-| 键值存储 | 通过键读取或更新对应的值 | 缓存、会话和高频点查，例如 Redis |
-| 文档数据库 | 保存包含字段和值的半结构化文档 | 内容、商品目录和用户配置，例如 MongoDB |
-| 宽列（列族）数据库 | 按行键组织稀疏列，并可把列分组 | 高写入量、宽或稀疏数据，例如 Apache Cassandra、HBase |
-| 图数据库 | 用节点表示实体、用边表示实体之间的关系 | 遍历社交关系、依赖关系等，例如 Neo4j |
+例如，`students` 表可以有 `id`、`name`、`score` 三列；每一行代表一名学生。`NULL` 表示值缺失或未知，不等于数字 `0` 或空字符串。
 
-“宽列/列族”描述一种非关系型数据模型；分析系统提到的“列式”则通常描述数据布局，两者不是同一个概念。另有按专用工作负载命名的数据系统或能力：
+SQL（Structured Query Language，结构化查询语言）是关系型数据库常用的操作语言。下面用常见 SQL 建表并完成最基本的增删改查。这里显式提供 `id`，暂不涉及各产品不同的自动编号语法：
 
-- **时序存储**：围绕时间戳保存和查询指标、事件等数据，常见于监控和设备遥测。
-- **搜索系统**：建立检索索引，支持全文匹配、相关性排序和过滤。
-- **向量检索**：按向量相似度查找内容；它可以由独立产品提供，也可以由数据库扩展提供，因此不一定是一种独立数据库模型。
-- **分析型存储（OLAP，Online Analytical Processing，在线分析处理）**：面向大规模历史数据汇总和分析，和面向日常业务读写的 OLTP（Online Transaction Processing，在线事务处理）侧重点不同。
-- **对象存储**：保存图片、视频、备份等大型对象；它是相关的数据存储方式，不等同于上述数据库模型。
+```sql
+-- id 是主键，name 必须有值；score 留空也是允许的。
+CREATE TABLE students (
+    id INTEGER PRIMARY KEY,
+    name VARCHAR(80) NOT NULL,
+    score DECIMAL(5, 2)
+);
 
-一个产品可能同时支持多个模型或专用能力。分类主要帮助理解数据形态和访问模式，不能单凭类别推断某个产品一定支持事务、索引、复制或某种一致性。
+-- 显式提供 id，暂不依赖自动编号功能。
+INSERT INTO students (id, name, score)
+VALUES (1, '林一', 88.50), (2, '周二', 76.00);
 
-## 3. 跨模型关注点与应用访问方式
+-- WHERE 筛选记录，ORDER BY 排序结果。
+SELECT id, name, score
+FROM students
+WHERE score >= 80
+ORDER BY score DESC;
 
-数据建模、查询方式、索引、并发与一致性、事务、复制、持久化、备份恢复和权限安全，都是选择或运维数据系统时要检查的关注点；它们不是每种系统都以同一种方式提供的功能。某个系统是否支持事务、事务覆盖范围、读写一致性和故障恢复方式，都要按产品核对。
+-- 每条更新都用 WHERE 指定目标行。
+UPDATE students
+SET score = 91.00
+WHERE id = 1;
 
-### ORM 模型与 SQLAlchemy Base
+DELETE FROM students
+WHERE id = 2;
+```
 
-ORM（对象关系映射）是应用层的一类工具，用程序对象表示关系型数据库中的表和记录。ORM 模型通常是描述表结构的程序类；类属性映射到列，一个模型实例表示一条记录。ORM 负责在对象操作与数据库查询之间转换，但它不是数据库自身的通用接口。
+- `CREATE TABLE` 定义表结构；`INSERT` 添加行；`SELECT` 读取行；`UPDATE` 修改行；`DELETE` 删除行。
+- `WHERE` 限定修改或删除的目标。省略它可能影响整张表，执行前应先确认条件。
+- `PRIMARY KEY` 标识每行；`NOT NULL` 要求必须有值。`score` 没有 `NOT NULL`，因此可以没有成绩；这类空值不会满足 `score >= 80`，查空值要用 `IS NULL`。
+- 这些语句展示关系型数据库的基本做法；数据类型名称、长度限制和自动编号语法可能因产品而异。
 
-以项目的 `User` 模型为例：
+## 3. 让数据保持正确：约束与表关系
+
+约束把数据规则交给数据库检查，避免应用代码漏掉校验：
+
+- `NOT NULL`：字段必须有值。
+- `UNIQUE`：值不能重复。
+- 主键：唯一标识一行并且不能为空。
+- 外键：要求某个字段引用另一张表中确实存在的记录。
+- `DEFAULT`：插入时未提供字段值时使用默认值；默认值可能由数据库或应用层提供。
+
+现实数据通常有关联。例如一个班级有多名学生，可以让 `students.class_id` 引用 `classes.id`。外键列通常放在“多”的一侧；多对多关系则通常使用一张中间表保存两侧的键。后面会介绍 ORM（对象关系映射）；其中的 `relationship` 是应用层访问关联对象的方式，不等同于数据库外键列。
+
+## 4. 逐步查询：筛选、组合和事务
+
+基础查询会逐步加入条件和组合：
+
+1. `WHERE` 筛选行，`ORDER BY` 排序，分页语法由产品决定。
+2. `COUNT`、`SUM`、`AVG` 等聚合函数汇总多行；`GROUP BY` 分组，`HAVING` 筛选分组结果。
+3. `JOIN` 按键组合多张表中的相关行；子查询可以把一个查询结果用于另一个查询。
+4. 判断缺失值用 `IS NULL` 或 `IS NOT NULL`；与 `NULL` 的普通比较不会像比较两个普通值那样得到真假结果。
+
+索引是数据库为查找数据维护的额外结构。它可能加快匹配查询，也会占用空间并增加写入维护成本；是否有效要看查询和执行计划，不能仅凭“建了索引”推断。
+
+事务把多项读写作为一个工作单元。ACID 常用来概括事务的四个目标：原子性（一组操作全成或全撤）、一致性（操作前后满足数据规则）、隔离性（并发事务如何彼此可见）和持久性（提交结果在故障恢复后仍保留）。产品对事务范围、隔离级别、保存点和故障恢复的实现不同，因此不能假设每种数据库都提供相同保证。
+
+## 5. 何时选择不同的数据模型
+
+关系型数据库适合结构化记录、约束和多表查询，但不是所有数据系统都使用表和 SQL：
+
+| 模型 | 数据组织方式 | 常见访问场景 | 示例 |
+| --- | --- | --- | --- |
+| 关系型 | 表、行、列；用键表达关系 | 结构化查询、多表关联 | MySQL、PostgreSQL、SQLite |
+| 键值 | 通过键读取或更新值 | 缓存、会话、高频点查 | Redis |
+| 文档 | 带字段和值的半结构化文档 | 内容、商品目录、用户配置 | MongoDB |
+| 宽列（列族） | 按行键组织稀疏列并可分组 | 大规模稀疏数据、高写入场景 | Cassandra、HBase |
+| 图 | 用节点表示实体、用边表示关系 | 社交关系、依赖关系遍历 | Neo4j |
+
+还要把数据库模型与专用工作负载区分开：
+
+- **宽列/列族**是一种数据模型；分析系统所说的**列式**通常指数据布局，两者不是同一概念。
+- **时序存储**围绕时间戳保存和查询指标、事件，常见于监控与设备遥测。
+- **搜索系统**为全文匹配、相关性排序和过滤建立检索索引。
+- **向量检索**按向量相似度找内容；它可能由独立产品提供，也可能由数据库扩展提供。
+- **OLAP**（Online Analytical Processing，在线分析处理）面向大规模历史数据汇总，与日常业务读写常用的 **OLTP**（Online Transaction Processing，在线事务处理）侧重点不同。
+- **对象存储**适合图片、视频和备份等大型对象，但它不是上述数据库模型之一。
+
+选择数据存储时，先看数据形态和访问方式：是按键精确查找、做多表关联、全文搜索、时间范围聚合，还是相似度搜索？再考虑延迟、吞吐量、一致性、规模、费用、安全和运维。一个应用可以组合多种存储，但每增加一种都要承担同步、备份和监控成本。一个产品也可能同时支持多种模型或专用能力；事务、索引、复制和一致性等具体特性仍要按产品检查。
+
+## 6. 从应用对象到数据库记录：ORM 与 Base
+
+应用可以直接使用数据库驱动或 SDK，也可以使用 ORM（对象关系映射）把程序对象映射到关系型表。ORM 模型是应用层的映射定义，不是数据库自身的通用接口。
+
+以 `Student` 为例：
 
 | Python / ORM 侧 | 含义 | 数据库侧对应物 |
 | --- | --- | --- |
-| `class User(Base)` | ORM 模型类 | `users` 表的结构映射 |
-| `id`、`anonymous_token_hash`、`created_at`、`last_seen_at` | 用 `mapped_column(...)` 声明的模型属性 | `users` 表中的四个列 |
-| `user = User(...)` | 内存中的 Python 对象 | 仅创建对象还不会插入数据库 |
-| `session.add(user)` | 把对象交给 Session 跟踪 | 尚未提交为持久化记录 |
-| `await session.commit()`（`AsyncSession`） | 刷新待写入的对象并提交事务 | 成功后，`users` 表中有一条对应记录 |
-| `user.conversations` | ORM 关系属性，供 Python 访问关联会话 | 不是 `users` 表的列；外键列在 `conversations.user_id` |
+| `class Student(Base)` | ORM 模型类 | `students` 表的结构映射 |
+| `id`、`name`、`score` | 用 `mapped_column(...)` 声明的模型属性 | `students` 表中的列 |
+| `student = Student(...)` | 内存中的 Python 对象 | 仅创建对象还不会插入数据库 |
+| `session.add(student)` | 把对象交给 Session 跟踪 | 尚未提交为持久化记录 |
+| 提交 Session | 刷新待写入对象并完成事务 | 成功后产生对应数据库行 |
 
-模型类描述预期的表结构；只有数据库已通过 DDL 或迁移建立相应结构后，数据库中才有真实表和列。
+SQLAlchemy 的 Session 是一组数据库操作的工作单元，不是数据库连接；提交时，它刷新待写入的对象并完成事务。
 
-在 SQLAlchemy 2.x 中，常见做法是让项目基类继承 `DeclarativeBase`，再让模型类继承这个基类：
+只有 DDL 或迁移在数据库中建立了表结构，数据库才有真实的表和列。
 
-- `Base` 是 SQLAlchemy 声明式映射的基类，不是一张数据库表，也不负责建立连接。
-- 模型类定义并加载后，SQLAlchemy 会把映射表的结构定义（如表名、列和约束）收集在 `Base.metadata` 中；它描述表结构，不保存业务记录。Engine 和 Session 等组件负责连接与读写。
-- Alembic 可以在配置迁移环境时把 `Base.metadata` 作为 `target_metadata`，据此比较模型与数据库并生成候选迁移；模型模块需先加载，候选迁移仍要人工检查。
-- `DeclarativeBase` 是 SQLAlchemy 的 API，不是所有 ORM 或数据库都通用的基类。SQLAlchemy 支持的关系型数据库方言可复用模型映射，但类型和数据库特性仍可能不同；SQLAlchemy 也支持不使用声明式基类的映射形式。
+SQLAlchemy 2.x 常用 `DeclarativeBase` 建立声明式基类 `Base`，模型类再继承它。`Base` 不是表，也不负责连接；它关联的 `Base.metadata` 汇集映射表的结构定义。Engine 和 Session 负责连接与读写；Alembic 可以使用 metadata 比较模型结构与数据库结构并生成候选迁移。SQLAlchemy 也支持其他映射方式，`DeclarativeBase` 不适用于所有 ORM 或数据库。
 
-## 4. 关系型数据库共通知识
+MySQL 与 PostgreSQL 的具体语法和行为见后续章节。
 
-关系型数据库通常用表保存结构化记录：列描述字段，行代表一条记录。数据类型、空值、约束和 `database`/`schema` 的具体规则会因产品而异。SQL（Structured Query Language，结构化查询语言）是关系型数据库常用的操作语言，但各产品会增加自己的语法和扩展。
+## 7. 参考资料
 
-- **约束与键**：`NOT NULL`、`DEFAULT`、主键、唯一约束和外键用于表达字段规则及表间引用；空值规则和约束支持情况需按产品检查。
-- **关系与查询**：一对一、一对多、多对多描述实体关系；SQL 查询可通过筛选、聚合、分组、连接、子查询和联合等方式读取数据。
-- **索引**：用额外存储和写入维护成本换取某些查询更快的定位；是否使用由产品的查询计划和实际数据决定。
-- **事务**：把一组操作作为工作单元，并通过提交或回滚结束；部分系统支持保存点，以便事务内局部回滚。ACID 常指原子性（整组操作全成或全撤）、一致性（操作前后满足约束）、隔离性（并发事务如何互相可见）和持久性（提交结果在故障恢复后保持）。具体支持、隔离级别、可回滚范围、保存点语法和持久性保障取决于产品与配置。
-
-MySQL 和 PostgreSQL 的命令、类型及实现差异分别见后文；其他关系型产品也可能有不同的限制和扩展。
-
-## 5. 参考资料
-
-- 模型分类与适用场景：[Microsoft Learn：Understand data models](https://learn.microsoft.com/en-us/azure/architecture/data-guide/technology-choices/understand-data-store-models)
-- 各模型示例：[Redis 键和值](https://redis.io/docs/latest/develop/using-commands/keyspace/)、[MongoDB 文档模型](https://www.mongodb.com/docs/manual/core/document/)、[Neo4j 图数据库概念](https://neo4j.com/docs/getting-started/appendix/graphdb-concepts/)、[InfluxDB 数据元素](https://docs.influxdata.com/influxdb/v2/reference/key-concepts/data-elements/)
-- 向量检索示例：[pgvector](https://github.com/pgvector/pgvector) 是 PostgreSQL 的向量相似度搜索扩展。
-- ORM 与迁移资料：[SQLAlchemy 2.0 Declarative Mapping Styles](https://docs.sqlalchemy.org/en/20/orm/declarative_styles.html)、[Alembic Auto Generating Migrations](https://alembic.sqlalchemy.org/en/latest/autogenerate.html?highlight=target_metadata)。
+- 数据模型分类：[Microsoft Learn：Understand data models](https://learn.microsoft.com/en-us/azure/architecture/data-guide/technology-choices/understand-data-store-models)
+- 模型示例：[Redis 键和值](https://redis.io/docs/latest/develop/using-commands/keyspace/)、[MongoDB 文档模型](https://www.mongodb.com/docs/manual/core/document/)、[Neo4j 图数据库概念](https://neo4j.com/docs/getting-started/appendix/graphdb-concepts/)、[InfluxDB 数据元素](https://docs.influxdata.com/influxdb/v2/reference/key-concepts/data-elements/)
+- 向量检索：[pgvector](https://github.com/pgvector/pgvector)
+- ORM 与迁移：[SQLAlchemy 2.0 Declarative Mapping Styles](https://docs.sqlalchemy.org/en/20/orm/declarative_styles.html)、[Alembic Auto Generating Migrations](https://alembic.sqlalchemy.org/en/latest/autogenerate.html?highlight=target_metadata)。
 
 ---
 
@@ -782,108 +831,189 @@ mysql -u restore_user -p school < school.sql
 
 # PostgreSQL 学习笔记
 
-> 以 `lm-agent` 项目的匿名聊天持久化实现为蓝本，面向零基础读者，从概念到代码逐步讲解 PostgreSQL 的核心用法。关系型数据库通用概念见前面的[数据库通用知识](#数据库通用知识)；本部分保留 PostgreSQL 17 行为以及 SQLAlchemy 2.x 异步 ORM、asyncpg 和 Alembic 的项目示例。
+> 本章先用 `psql` 连接 PostgreSQL，并通过一个简单练习表学习 SQL；随后再学习 Python 应用连接、ORM 模型、表关系、事务与索引、JSONB 和迁移，最后把这些知识用于匿名聊天持久化。前半部分先建立通用数据库经验，项目代码作为综合练习出现。关系型数据库通用概念见前面的[数据库通用知识](#数据库通用知识)；产品行为以 PostgreSQL 17 为参考，应用示例使用 SQLAlchemy 2.x、asyncpg 和 Alembic。
+
+### 学习路线
+
+| 阶段 | 章节 | 学习结果 |
+| --- | --- | --- |
+| 直接操作数据库 | PG-1 | 用 `psql` 建表、增删改查，并通过外键和 JOIN 组合数据 |
+| 接入 Python 应用 | PG-2、PG-3 | 认识驱动、连接池和 Session，再把模型属性映射到表列 |
+| 加深数据库设计 | PG-4、PG-5、PG-6 | 处理外键与 ORM 关系，学习事务、索引和 JSONB |
+| 管理和使用数据 | PG-7、PG-8、PG-9 | 创建迁移、执行异步读写，并安全识别匿名用户 |
+| 综合实现 | PG-10 | 追踪一次请求如何变成持久化记录 |
 
 ---
 
-## PG-1. PostgreSQL 是什么
+## PG-1. 用 psql 连接并完成第一次 SQL
 
-### PostgreSQL 服务端与客户端
+### PostgreSQL、服务端与客户端
 
-PostgreSQL（常简写为 PG）是本项目使用的关系型数据库；关系型数据库和客户端-服务端架构的通用概念见前面的[数据库通用知识](#数据库通用知识)。服务端进程名为 `postgres`，负责管理 `PGDATA` 数据目录中的持久化数据；常见客户端包括 `psql` 和 Python 的 `asyncpg` 驱动。
+PostgreSQL 是关系型数据库。服务端进程 `postgres` 管理数据并响应请求；客户端 `psql` 让人直接输入 SQL，应用也可以通过驱动连接服务端。先用 `psql` 做小练习，可以把 SQL 的结果看清楚，再把相同的数据操作接到 Python 应用。
 
 ```mermaid
 flowchart LR
-    Client[psql / Python asyncpg] -->|网络连接| Server[PostgreSQL 服务端 postgres]
-    Server --> Disk[(PGDATA 数据目录)]
+    Client[psql 命令行] -->|SQL 请求| Server[PostgreSQL 服务端]
+    Server --> Disk[(数据库文件)]
 ```
 
-### 为什么聊天历史需要数据库
+### 连接本地练习数据库
 
-在本次改动之前，PDF 聊天 Demo 把对话历史放在 Python 进程的内存里（`InMemoryChatHistoryStore`）。这有两个问题：
+开始前确认本机 PostgreSQL 服务正在运行，并且已安装 `psql`。以下命令连接本机 `postgres` 数据库：
 
-1. **后端重启，历史丢失**——内存不是硬盘，进程退出后什么都没了。
-2. **多个进程不共享**——如果部署两个后端实例，每个实例有自己的内存，用户可能连到不同实例，看到不同历史。
-
-换成 PostgreSQL 后：数据写入硬盘，重启不丢；所有后端实例连同一个数据库，读写一致。
-
-### 本项目的数据表
-
-表、列和关系基数的通用概念见[数据库通用知识](#数据库通用知识)。本项目用三张 PostgreSQL 表保存匿名用户、会话和消息：
-
-```
-users（用户）
-  │
-  │ 1 对 多
-  ▼
-conversations（会话）
-  │
-  │ 1 对 多
-  ▼
-messages（消息）
+```bash
+psql -h localhost -p 5432 -U postgres -d postgres
 ```
 
-- `users` 表保存匿名访客；关键列包括 `id`、`anonymous_token_hash`、`created_at`、`last_seen_at`。
-- `conversations` 表保存聊天会话；`user_id` 指向所属用户，另有 `title`、`updated_at` 等列。
-- `messages` 表保存聊天消息；`conversation_id` 指向所属会话，另有 `role`、`content`、`sequence` 等列。
+- `psql`：启动 PostgreSQL 命令行客户端。
+- `-h localhost`：连接本机服务端；远端服务器要换成对应主机名。
+- `-p 5432`：指定服务端端口；若安装时使用其他端口，应替换它。
+- `-U postgres`：使用名为 `postgres` 的数据库角色登录。
+- `-d postgres`：先连接名为 `postgres` 的数据库。认证方式不同，可能会提示输入密码。
+
+成功连接后会出现带当前数据库名的 `psql` 提示符，具体样式随角色和客户端配置而变。先检查实际连接到的服务器版本：
+
+```sql
+SELECT version();
+```
+
+查询返回版本信息表示连接成功。后续操作只在本地练习数据库中进行，不要对生产数据库照抄建表或删除语句。
+
+### 建立练习数据库
+
+在 `psql` 提示符中运行：
+
+```sql
+CREATE DATABASE pg_learning;
+```
+
+创建数据库需要当前角色有相应权限；如果 `pg_learning` 已存在，就直接连接已有练习库或换一个新名字。本练习只需创建一次。
+
+再切换到练习库：
+
+```text
+\c pg_learning
+```
+
+`\c` 是 `psql` 客户端命令，用来切换连接目标，不是发送给 PostgreSQL 服务端的 SQL。成功后提示符会显示当前数据库名 `pg_learning`。
+
+### 创建第一张表并练习增删改查
+
+表结构决定能保存什么数据。先建一张学生表；为使练习集中在字段和语句上，编号由 INSERT 明确提供：
+
+```sql
+-- id 是主键，name 必须有值；score 留空也是允许的。
+CREATE TABLE students (
+    id INTEGER PRIMARY KEY,
+    name VARCHAR(80) NOT NULL,
+    score DECIMAL(5, 2)
+);
+
+-- 显式提供 id，暂不依赖自动编号功能。
+INSERT INTO students (id, name, score)
+VALUES (1, '林一', 88.50), (2, '周二', 76.00);
+
+-- WHERE 筛选记录，ORDER BY 排序结果。
+SELECT id, name, score
+FROM students
+WHERE score >= 80
+ORDER BY score DESC;
+
+-- 每条更新都用 WHERE 指定目标行。
+UPDATE students
+SET score = 91.00
+WHERE id = 1;
+
+DELETE FROM students
+WHERE id = 2;
+```
+
+按顺序执行：建表后得到空表；插入后有两行；查询只显示成绩不低于 80 的学生，并按成绩从高到低排序；更新和删除语句各影响一行。`WHERE` 限定更新或删除目标，省略时可能改动整张表。这是一遍式练习；重做时应使用新的练习库，避免重复建表或误删已有数据。
+
+### 扩展练习：关联两张表并 JOIN
+
+一个班级可以有多名学生。添加 `classes` 表和学生的 `class_id` 外键：
+
+```sql
+CREATE TABLE classes (
+    id INTEGER PRIMARY KEY,
+    name VARCHAR(80) NOT NULL UNIQUE
+);
+
+-- 新增外键列，确保 class_id 指向已有班级。
+ALTER TABLE students
+ADD COLUMN class_id INTEGER REFERENCES classes(id);
+
+INSERT INTO classes (id, name) VALUES (1, '一班'), (2, '二班');
+UPDATE students SET class_id = 1 WHERE id = 1;
+INSERT INTO students (id, name, score, class_id)
+VALUES (3, '王五', 85.00, 2);
+
+-- 按主键和外键连接两张表。
+SELECT s.name AS student_name, c.name AS class_name
+FROM students AS s
+JOIN classes AS c ON c.id = s.class_id
+ORDER BY s.id;
+```
+
+`students.class_id` 是数据库中的外键列；它必须引用 `classes.id` 中存在的编号。`JOIN` 按两个编号相等的条件组合学生和班级信息。后面会看到，SQLAlchemy 的 `ForeignKey` 描述数据库约束，`relationship` 则方便 Python 代码访问关联对象。
+
+完成这组练习后，已能连接 PostgreSQL、建表、写入和查询记录，并理解一对多关系。接下来先学习 Python 应用的连接和 ORM 映射，再逐步深入关系约束、事务、索引、JSONB 与迁移，最后回到匿名聊天场景做综合实现。
 
 ---
 
-## PG-2. 连接数据库：异步引擎与会话
+## PG-2. Python 应用如何连接：异步 Engine 与 Session
 
-### 概念
+### 先看请求经过哪些层
 
-Python 程序不能直接和 PostgreSQL 对话，需要两层中间人：
+`psql` 让人直接输入 SQL；Python 应用则通过驱动与 PostgreSQL 通信，SQLAlchemy 在驱动之上管理连接和对象映射：
 
-| 层级 | 本项目的包 | 职责 |
-|------|-----------|------|
-| **驱动** | `asyncpg` | 最底层，用 PostgreSQL 的网络协议收发数据 |
-| **ORM / 引擎** | SQLAlchemy | 在驱动之上，把 Python 对象翻译成 SQL，把查询结果翻译回 Python 对象 |
-
-- **Engine**（引擎）：管理数据库的物理连接。它内部有一个**连接池**——预先创建若干 TCP 连接并复用，避免每次查询都重新握手。
-- **Session**（会话）：不是一个网络连接，而是一个**工作单元**。你把要查、要改的对象告诉 Session，它攒到 `commit()` 时一起发送。如果出错，可以 `rollback()` 撤回。
-
-### 异步 vs 同步
-
-SQLAlchemy 同时支持同步和异步两种模式。本项目用异步，原因：
-
-- FastAPI 本身就是异步框架，同步数据库查询会阻塞整个事件循环，让其他请求排队等待。
-- `asyncpg` 是纯异步驱动，性能远高于同步驱动 `psycopg2`。
-
-异步和同步的 API 几乎一样，只是：
-- 同步：`create_engine` → `Session`
-- 异步：`create_async_engine` → `AsyncSession`，调用时加 `await`
-
-### 代码：`src/db/engine.py`
-
-```python
-# ① 创建异步引擎 —— 对应一个 PostgreSQL 服务器
-#    database_url 格式：postgresql+asyncpg://用户名:密码@主机:端口/数据库名
-_engine = create_async_engine(
-    settings.database_url,
-    pool_pre_ping=True,   # 取出连接前先检测是否存活
-    pool_size=5,          # 连接池最多保留 5 个连接
-)
-
-# ② 创建会话工厂 —— 不是 Session 本身，是"生产 Session 的工厂"
-#    expire_on_commit=False：commit 后对象仍然可读，不触发额外的数据库查询
-_session_factory = async_sessionmaker(
-    _engine,
-    class_=AsyncSession,
-    expire_on_commit=False,
-)
-
-# ③ FastAPI 依赖注入 —— 每个 HTTP 请求获取独立的 Session
-#    请求处理完自动关闭，不占用连接
-async def get_async_session():
-    session = _session_factory()   # 从工厂取出一个 Session
-    try:
-        yield session              # 交给路由函数使用
-    finally:
-        await session.close()      # 归还连接到池
+```mermaid
+flowchart LR
+    App[Python 应用] --> Session[AsyncSession 工作单元]
+    Session --> Engine[AsyncEngine 与连接池]
+    Engine --> Driver[asyncpg 驱动]
+    Driver --> DB[PostgreSQL 服务端]
 ```
 
-> **关键理解**：`session.close()` 不是断开 TCP 连接，而是把连接**归还**给连接池。下次请求可以复用同一条 TCP 连接。
+- **驱动**（本例为 `asyncpg`）负责按 PostgreSQL 协议收发请求和结果。
+- **Engine** 管理数据库连接和连接池；需要数据库操作时取得连接，完成后可复用连接。
+- **Session** 跟踪本次工作中的 ORM 对象、查询和修改。`commit()` 提交事务；`rollback()` 撤销未提交的修改。Session 不是数据库连接本身。
+
+### 为什么应用使用异步
+
+异步数据库调用等待网络响应时可以让出事件循环，让应用处理其他任务；它不会让单条 SQL 自动变快。SQLAlchemy 的异步模式需要异步驱动，例如 `asyncpg`。
+
+- 同步模式使用 `create_engine` 和 `Session`。
+- 异步模式使用 `create_async_engine` 和 `AsyncSession`。
+- 需要等待数据库 I/O 的调用使用 `await`，例如 `await session.execute(...)` 和 `await session.commit(...)`；`session.add(...)` 本身不需要 `await`。
+
+### 代码摘录：`src/db/session.py`
+
+```python
+from collections.abc import AsyncIterator
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from core.config import settings
+
+# Engine 管理可复用的异步连接池；debug 模式下输出 SQL 日志。
+engine = create_async_engine(settings.database_url, echo=settings.debug)
+
+# 工厂每次创建一个绑定到 engine 的 AsyncSession。
+async_session_factory = async_sessionmaker(
+    engine, class_=AsyncSession, expire_on_commit=False
+)
+
+# 向调用方提供一个会话；调用方结束后退出上下文并关闭会话。
+async def get_db() -> AsyncIterator[AsyncSession]:
+    async with async_session_factory() as session:
+        yield session
+```
+
+- `create_async_engine(settings.database_url, echo=settings.debug)`：根据配置的 URL 创建可复用 Engine。URL 通常形如 `postgresql+asyncpg://用户名:密码@主机:端口/数据库名`；`postgresql+asyncpg` 表示 PostgreSQL 方言和 `asyncpg` 驱动。`echo=True` 会输出 SQL 日志，适合开发调试；部署时要按日志策略处理，避免记录敏感信息。
+- `async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)`：创建 Session 工厂。每次调用工厂会创建新的 `AsyncSession`；`expire_on_commit=False` 让已加载对象的属性在提交后仍可访问，但这些值可能已经过时，需要最新值时应重新查询。
+- `async with ... as session`：管理会话生命周期。`get_db()` 暂停在 `yield`，调用方使用会话；调用方完成后生成器继续运行并退出上下文，Session 关闭，已借出的连接归还连接池。Engine 和连接池仍可供后续请求复用。
 
 ---
 
@@ -999,6 +1129,8 @@ messages.conversation_id → conversations.id
 以下省略两个文件中重复定义的 UUID 和 UTC 时间辅助函数：
 
 ```python
+from datetime import datetime
+
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from db.base import Base
@@ -1052,9 +1184,23 @@ class Message(Base):
 
 ---
 
-## PG-5. 加速查询：索引与唯一约束
+## PG-5. 事务与索引：控制一致性并改善查询
 
-### 概念
+### 先看事务：提交或撤销一组操作
+
+事务把多条读写语句作为一个工作单元。下面在 PG-1 创建的练习表中临时修改成绩，再回滚：
+
+```sql
+BEGIN;
+UPDATE students SET score = 0 WHERE id = 1;
+SELECT id, name, score FROM students WHERE id = 1;
+ROLLBACK; -- 撤销本事务中的修改
+SELECT id, name, score FROM students WHERE id = 1;
+```
+
+第一次查询能看到事务内的临时值；`ROLLBACK` 后，最后一次查询会看到原成绩 `91.00`。`COMMIT` 会确认并保存当前事务的修改；未显式开启事务的单条语句通常由 PostgreSQL 自动提交。
+
+### 再看索引：用额外结构换取查找速度
 
 索引的通用作用和存储、写入开销见[数据库通用知识](#数据库通用知识)。PostgreSQL 是否使用某个索引由查询计划器根据统计信息、查询条件和成本估算决定；后文用 `EXPLAIN` 查看具体计划。
 
@@ -1095,9 +1241,10 @@ class Message(Base):
 
 ```sql
 EXPLAIN SELECT * FROM users WHERE anonymous_token_hash = 'abc123';
--- 如果输出中有 "Index Scan" 或 "Index Only Scan"，说明索引生效
--- 如果是 "Seq Scan"（顺序扫描），说明索引没建或查询没匹配到索引
+-- 查看 PostgreSQL 为这条查询选择了什么执行计划
 ```
+
+计划中出现 `Index Scan` 或 `Index Only Scan` 表示使用了索引；`Seq Scan` 表示顺序扫描，但不一定是错误。表很小或筛选结果很多时，顺序扫描可能更便宜；要结合数据规模和查询目标判断。
 
 ---
 
@@ -1161,7 +1308,7 @@ print(message.sources["items"])  # ['chatgpt.pdf', 'agents.pdf']
 ### 工作原理
 
 ```
-Python 模型 (models.py)        数据库 (PostgreSQL)
+ORM 模型定义                  数据库 (PostgreSQL)
         │                              │
         │  alembic revision            │
         │  --autogenerate              │
@@ -1172,11 +1319,13 @@ Python 模型 (models.py)        数据库 (PostgreSQL)
         └──────────────────────────────┘
 ```
 
-- `revision --autogenerate` 比较 Python 模型和数据库的当前状态，自动生成差异 SQL。
+- `revision --autogenerate` 比较 ORM metadata 与数据库当前结构，生成描述待改动操作的候选迁移脚本。
 - `upgrade head` 把数据库升级到最新版本。
 - `downgrade -1` 回退一个版本。
 
-### 代码：`migrations/env.py`（异步配置）
+### 代码摘录：`migrations/env.py`（异步配置）
+
+下面只保留连接 URL、`target_metadata` 和在线迁移的关键步骤；完整文件还需要导入、配置和迁移环境初始化代码。
 
 ```python
 # ① 从项目配置读取数据库连接 URL
@@ -1197,33 +1346,36 @@ async def run_migrations_online():
     await connectable.dispose()
 ```
 
-### 代码：首版迁移 `0001_anonymous_chat.py`
+### 示例迁移：把 PG-1 的练习表写成版本
+
+下面沿用 PG-1 的 `classes` 和 `students` 表，只展示迁移文件中负责创建和回退结构的核心函数。实际生成的文件还带有 revision 标识；自动生成的结果要检查后再应用。
 
 ```python
+import sqlalchemy as sa
+from alembic import op
+
+
 def upgrade() -> None:
-    """创建三张表"""
-    op.create_table("users",
-        sa.Column("id", sa.String(32), primary_key=True),
-        sa.Column("anonymous_token_hash", sa.String(64), unique=True, nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=False),
+    # 先建被引用的父表，再建含外键的学生表。
+    op.create_table(
+        "classes",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("name", sa.String(length=80), nullable=False, unique=True),
     )
-    op.create_table("conversations",
-        sa.Column("id", sa.String(32), primary_key=True),
-        sa.Column("user_id", sa.String(32), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("title", sa.String(255), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+    op.create_table(
+        "students",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("name", sa.String(length=80), nullable=False),
+        sa.Column("score", sa.Numeric(precision=5, scale=2), nullable=True),
+        sa.Column("class_id", sa.Integer(), nullable=True),
+        sa.ForeignKeyConstraint(["class_id"], ["classes.id"]),
     )
-    # 创建复合索引
-    op.create_index("ix_conversations_user_updated", "conversations", ["user_id", "updated_at"])
-    # ... messages 表类似
+
 
 def downgrade() -> None:
-    """回退：按外键依赖的反序删除表"""
-    op.drop_table("messages")
-    op.drop_table("conversations")
-    op.drop_table("users")
+    # 先删依赖表，避免外键还引用 classes。
+    op.drop_table("students")
+    op.drop_table("classes")
 ```
 
 ### 常用命令
@@ -1238,12 +1390,20 @@ uv run alembic upgrade head
 # 回退一个版本
 uv run alembic downgrade -1
 
-# 查看迁移历史
+# 查看迁移脚本历史和当前数据库版本
 uv run alembic history
+uv run alembic current
 
-# 仅生成 SQL 不执行（适合审查）
+# 仅输出 SQL，不直接执行（环境需支持离线生成）
 uv run alembic upgrade head --sql
 ```
+
+- `uv run`：在项目管理的 Python 环境中运行 Alembic，避免误用其他环境的命令。
+- `revision --autogenerate -m "..."`：比较 ORM metadata 与数据库结构，生成候选迁移；`-m` 提供便于识别的说明。它不会自动把迁移应用到数据库，生成后要检查新增、删除和类型变化。
+- `upgrade head`：按依赖顺序应用尚未执行的迁移，直到最新版本。
+- `downgrade -1`：向前一个迁移版本回退；若迁移会删除列或表，回退可能丢失数据，先检查迁移内容并确认目标环境。
+- `history` 查看迁移脚本链；`current` 查看当前数据库已应用到哪个版本。
+- `upgrade head --sql` 在迁移环境支持离线模式时输出待执行 SQL，便于审查；它不等于已经执行迁移。
 
 ---
 
@@ -1261,32 +1421,35 @@ uv run alembic upgrade head --sql
 
 ### 查询
 
+本节的代码片段假设调用方已通过 `get_db()` 获得 `session`，并已准备好 `token_hash` 和 `conversation_id` 等请求值；它们展示关键语句，不包含完整路由。
+
 ```python
 from sqlalchemy import select
-from db.models import User
+from db.models import Conversation, Message, User
 
-# ① 按 anonymous_token_hash 查找用户（利用索引，极快）
+# ① 按唯一凭证哈希查找用户；是否使用索引由 PostgreSQL 的执行计划决定。
 stmt = select(User).where(User.anonymous_token_hash == token_hash)
 result = await session.execute(stmt)
 user = result.scalar_one_or_none()  # 有则返回 User 对象，无则 None
 
-# ② 查某个用户的所有会话，按更新时间倒序
-stmt = (
-    select(Conversation)
-    .where(Conversation.user_id == user.id)
-    .order_by(Conversation.updated_at.desc())
-)
-result = await session.execute(stmt)
-conversations = result.scalars().all()  # list[Conversation]
+# ② 只有找到用户后才能用 user.id 查询会话。
+if user is not None:
+    stmt = (
+        select(Conversation)
+        .where(Conversation.user_id == user.id)
+        .order_by(Conversation.updated_at.desc())
+    )
+    result = await session.execute(stmt)
+    conversations = result.scalars().all()  # list[Conversation]
 
-# ③ 查某个会话的所有消息，按序号升序
+# ③ 按序号查询某个会话的消息；conversation_id 来自请求上下文。
 stmt = (
     select(Message)
     .where(Message.conversation_id == conversation_id)
     .order_by(Message.sequence)
 )
 result = await session.execute(stmt)
-messages = result.scalars().all()  # list[Message]，自动排序
+messages = result.scalars().all()  # list[Message]
 ```
 
 > **`scalar_one_or_none()` vs `scalars().all()`**：
@@ -1296,31 +1459,28 @@ messages = result.scalars().all()  # list[Message]，自动排序
 ### 插入
 
 ```python
-# ① 创建 Python 对象（此时还没有 INSERT）
-new_user = User(anonymous_token_hash="abc123")
+from db.models import User
 
-# ② 加入 Session 的待处理区
+# 构造对象并交给 Session；构造对象本身不会执行 INSERT。
+new_user = User(anonymous_token_hash="abc123")
 session.add(new_user)
 
-# ③ 提交 —— SQLAlchemy 生成 INSERT 语句并发送
+# commit 会先 flush 待写入对象，再提交事务。
 await session.commit()
-
-# ④ 刷新 —— 从数据库读取自动生成的字段（如 id、created_at）
-await session.refresh(new_user)
-print(new_user.id)  # 现在可以使用了
+print(new_user.id)  # 本模型的 UUID 默认值在 INSERT 时生成
 ```
 
 ### 更新
 
 ```python
-# ① 查出要改的对象
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from db.models import User
+
 user = (await session.execute(select(User).where(User.id == user_id))).scalar_one()
-
-# ② 修改属性（SQLAlchemy 自动跟踪变更）
-user.last_seen_at = datetime.now(timezone.utc)
-
-# ③ 提交 —— SQLAlchemy 生成 UPDATE 语句，只更新改动过的列
-await session.commit()
+user.last_seen_at = datetime.now(timezone.utc)  # SQLAlchemy 跟踪属性变化
+await session.commit()  # 提交后写入 UPDATE
 ```
 
 ### 同步代码放进异步：`asyncio.to_thread`
@@ -1389,7 +1549,9 @@ SELECT ... WHERE anonymous_token_hash = "d4e5f6..."
 找到或创建 User 对象 → 续期 Cookie → 返回 User
 ```
 
-### 代码：`src/core/auth.py`
+### 代码摘录：`src/core/auth.py`
+
+下面摘出凭证生成、哈希和查找流程；请求、响应与数据库 Session 由路由依赖注入，示例中省略了相关导入和路由外壳。
 
 ```python
 import hashlib
@@ -1415,7 +1577,7 @@ response.set_cookie(
     key="anon_id",
     value=new_token,
     httponly=True,   # JavaScript 不可读取
-    samesite="lax",  # 跨站请求不发送
+    samesite="lax",  # 限制跨站携带；特定顶层安全导航仍可能发送
     secure=True,     # 仅 HTTPS 发送
 )
 
@@ -1427,7 +1589,39 @@ user = await session.execute(
 )
 ```
 
+`SameSite=Lax` 会限制大部分跨站请求携带 Cookie，但部分顶层安全导航仍可能发送；它不能单独替代 CSRF 防护。浏览器行为细节见 [MDN Set-Cookie 文档](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)。
+
 > **为什么用 `secrets` 而不是 `random`？**`random` 模块用于模拟和游戏，其随机性可以被预测。`secrets` 模块专为密码学场景设计，生成的随机数不可预测，适合做安全凭证。
+
+---
+
+## PG-10. 综合实现：从一次请求到数据库记录
+
+前面先用练习表学习了 PostgreSQL，再逐步接触应用连接、ORM、关系、索引、JSONB 和迁移。本节把这些概念放回匿名聊天场景，帮助读者从请求一路追踪到数据库记录。
+
+### 为什么聊天历史需要数据库
+
+如果聊天记录只保存在 Python 进程内存中，服务重启后数据会丢失；多个服务进程也不会自动共享各自的内存。把记录提交到 PostgreSQL 后，后续请求可以重新查询，多个应用实例也能访问同一份数据。
+
+### 三张表如何连接
+
+```text
+users（用户） 1 ── 多 conversations（会话） 1 ── 多 messages（消息）
+```
+
+- `users` 保存匿名用户及凭证哈希。
+- `conversations` 保存会话；`user_id` 外键指向所属用户。
+- `messages` 保存消息；`conversation_id` 外键指向所属会话，`sequence` 表示会话内顺序，`sources` 可保存附带的 JSONB 数据。
+
+### 一次请求如何变成持久化记录
+
+1. 浏览器发送 Cookie 中的原始匿名凭证；应用计算哈希，再按 `users.anonymous_token_hash` 查找用户（PG-9）。
+2. 如果用户不存在，应用构造 `User` ORM 对象；找到用户后，也可以更新 `last_seen_at`。
+3. 应用读取或创建该用户的 `Conversation`，再构造 `Message`。`user_id` 和 `conversation_id` 外键维护表之间的引用（PG-4）。
+4. SQLAlchemy `AsyncSession` 跟踪这些对象；提交事务后，PostgreSQL 保存新增或修改的行（PG-2、PG-8）。唯一约束和索引分别保护数据规则、帮助查询（PG-5）；需要查询来源数据时可使用 JSONB（PG-6）。
+5. 如果表结构以后改变，使用 Alembic 迁移记录并应用变更（PG-7）。
+
+学完这一流程，应能分清 Python 对象、ORM 模型、数据库列和已经提交的数据库记录，并能解释一次请求经过哪些步骤才保存为聊天历史。
 
 ---
 
@@ -1436,19 +1630,19 @@ user = await session.execute(
 | 文件 | 角色 |
 |------|------|
 | `src/db/__init__.py` | 包的公开入口 |
-| `src/db/engine.py` | 异步引擎、会话工厂、FastAPI 依赖 |
+| `src/db/session.py` | 异步引擎、会话工厂、数据库会话依赖 |
 | `src/db/models/` | `user.py`、`conversation.py`、`message.py` 中的 ORM 模型 |
 | `src/core/auth.py` | 匿名 Cookie 的签发、解析、哈希和用户查找 |
 | `src/core/cleanup.py` | 每天清理超过一年未活动的匿名用户 |
 | `src/core/config.py` | `database_url` 等数据库相关配置项 |
 | `alembic.ini` | Alembic 迁移工具的主配置 |
 | `migrations/env.py` | 迁移环境（异步引擎连接、模型发现） |
-| `migrations/versions/0001_anonymous_chat.py` | 首版迁移：创建三张表 |
+| `migrations/versions/` | Alembic 版本脚本目录；每个脚本描述一次表结构变更 |
 | `src/api/v1/routes/demo/pdf_search/router.py` | 实际使用上述所有组件的 API 端点 |
 
 ## PG-参考资料
 
-- [PostgreSQL 17 官方文档](https://www.postgresql.org/docs/17/index.html)
+- [PostgreSQL 17 官方文档](https://www.postgresql.org/docs/17/index.html)、[psql 交互式终端与命令选项](https://www.postgresql.org/docs/17/app-psql.html)、[CREATE DATABASE](https://www.postgresql.org/docs/17/sql-createdatabase.html)
 - [SQLAlchemy 2.0 ORM 文档](https://docs.sqlalchemy.org/en/20/orm/)
-- [Alembic 迁移文档](https://alembic.sqlalchemy.org/en/latest/)
+- [Alembic 教程与命令](https://alembic.sqlalchemy.org/en/latest/tutorial.html)、[自动生成迁移](https://alembic.sqlalchemy.org/en/latest/autogenerate.html)
 - [asyncpg 驱动文档](https://magicstack.github.io/asyncpg/current/)
