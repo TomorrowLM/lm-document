@@ -1,37 +1,100 @@
+# 数据库通用知识
+
+本章概览常见数据库模型和数据存储系统，并把“跨模型关注点”与“关系型数据库概念”分开。这里不穷举每个产品的命令；具体能力、术语和限制以目标产品的官方资料为准。
+
+## 1. 数据库系统与数据管理
+
+数据库管理系统（DBMS）负责管理数据以及应用对数据的访问。数据库通常提供持久化、查询、并发访问、权限和备份等能力，但具体能力的范围和实现取决于产品。客户端、驱动或软件开发工具包（SDK）把应用请求送到数据库服务端；有些系统也以嵌入式库的形式运行，不一定采用独立服务进程。
+
+选择数据存储时，先看需要保存的数据形态和访问方式：例如按键精确读取、复杂关联查询、全文检索、时间范围聚合或相似度搜索。延迟、吞吐量、一致性、数据规模、成本、安全与运维能力也会影响选择。一个应用可以组合多种存储，但每增加一种都要承担同步、备份和监控成本。
+
+## 2. 常见数据库模型与专用系统
+
+不同系统组织数据和回答查询的方式不同。以下是常见类别，不是互斥的产品清单：
+
+| 类别 | 数据组织方式 | 常见访问场景 |
+| --- | --- | --- |
+| 关系型数据库 | 表、行、列；用键和约束表达关系 | 多表关联、结构化查询和事务，例如 MySQL、PostgreSQL、SQL Server、Oracle、SQLite |
+| 键值存储 | 通过键读取或更新对应的值 | 缓存、会话和高频点查，例如 Redis |
+| 文档数据库 | 保存包含字段和值的半结构化文档 | 内容、商品目录和用户配置，例如 MongoDB |
+| 宽列（列族）数据库 | 按行键组织稀疏列，并可把列分组 | 高写入量、宽或稀疏数据，例如 Apache Cassandra、HBase |
+| 图数据库 | 用节点表示实体、用边表示实体之间的关系 | 遍历社交关系、依赖关系等，例如 Neo4j |
+
+“宽列/列族”描述一种非关系型数据模型；分析系统提到的“列式”则通常描述数据布局，两者不是同一个概念。另有按专用工作负载命名的数据系统或能力：
+
+- **时序存储**：围绕时间戳保存和查询指标、事件等数据，常见于监控和设备遥测。
+- **搜索系统**：建立检索索引，支持全文匹配、相关性排序和过滤。
+- **向量检索**：按向量相似度查找内容；它可以由独立产品提供，也可以由数据库扩展提供，因此不一定是一种独立数据库模型。
+- **分析型存储（OLAP，Online Analytical Processing，在线分析处理）**：面向大规模历史数据汇总和分析，和面向日常业务读写的 OLTP（Online Transaction Processing，在线事务处理）侧重点不同。
+- **对象存储**：保存图片、视频、备份等大型对象；它是相关的数据存储方式，不等同于上述数据库模型。
+
+一个产品可能同时支持多个模型或专用能力。分类主要帮助理解数据形态和访问模式，不能单凭类别推断某个产品一定支持事务、索引、复制或某种一致性。
+
+## 3. 跨模型关注点与应用访问方式
+
+数据建模、查询方式、索引、并发与一致性、事务、复制、持久化、备份恢复和权限安全，都是选择或运维数据系统时要检查的关注点；它们不是每种系统都以同一种方式提供的功能。某个系统是否支持事务、事务覆盖范围、读写一致性和故障恢复方式，都要按产品核对。
+
+### ORM 模型与 SQLAlchemy Base
+
+ORM（对象关系映射）是应用层的一类工具，用程序对象表示关系型数据库中的表和记录。ORM 模型通常是描述表结构的程序类；类属性映射到列，一个模型实例表示一条记录。ORM 负责在对象操作与数据库查询之间转换，但它不是数据库自身的通用接口。
+
+以项目的 `User` 模型为例：
+
+| Python / ORM 侧 | 含义 | 数据库侧对应物 |
+| --- | --- | --- |
+| `class User(Base)` | ORM 模型类 | `users` 表的结构映射 |
+| `id`、`anonymous_token_hash`、`created_at`、`last_seen_at` | 用 `mapped_column(...)` 声明的模型属性 | `users` 表中的四个列 |
+| `user = User(...)` | 内存中的 Python 对象 | 仅创建对象还不会插入数据库 |
+| `session.add(user)` | 把对象交给 Session 跟踪 | 尚未提交为持久化记录 |
+| `await session.commit()`（`AsyncSession`） | 刷新待写入的对象并提交事务 | 成功后，`users` 表中有一条对应记录 |
+| `user.conversations` | ORM 关系属性，供 Python 访问关联会话 | 不是 `users` 表的列；外键列在 `conversations.user_id` |
+
+模型类描述预期的表结构；只有数据库已通过 DDL 或迁移建立相应结构后，数据库中才有真实表和列。
+
+在 SQLAlchemy 2.x 中，常见做法是让项目基类继承 `DeclarativeBase`，再让模型类继承这个基类：
+
+- `Base` 是 SQLAlchemy 声明式映射的基类，不是一张数据库表，也不负责建立连接。
+- 模型类定义并加载后，SQLAlchemy 会把映射表的结构定义（如表名、列和约束）收集在 `Base.metadata` 中；它描述表结构，不保存业务记录。Engine 和 Session 等组件负责连接与读写。
+- Alembic 可以在配置迁移环境时把 `Base.metadata` 作为 `target_metadata`，据此比较模型与数据库并生成候选迁移；模型模块需先加载，候选迁移仍要人工检查。
+- `DeclarativeBase` 是 SQLAlchemy 的 API，不是所有 ORM 或数据库都通用的基类。SQLAlchemy 支持的关系型数据库方言可复用模型映射，但类型和数据库特性仍可能不同；SQLAlchemy 也支持不使用声明式基类的映射形式。
+
+## 4. 关系型数据库共通知识
+
+关系型数据库通常用表保存结构化记录：列描述字段，行代表一条记录。数据类型、空值、约束和 `database`/`schema` 的具体规则会因产品而异。SQL（Structured Query Language，结构化查询语言）是关系型数据库常用的操作语言，但各产品会增加自己的语法和扩展。
+
+- **约束与键**：`NOT NULL`、`DEFAULT`、主键、唯一约束和外键用于表达字段规则及表间引用；空值规则和约束支持情况需按产品检查。
+- **关系与查询**：一对一、一对多、多对多描述实体关系；SQL 查询可通过筛选、聚合、分组、连接、子查询和联合等方式读取数据。
+- **索引**：用额外存储和写入维护成本换取某些查询更快的定位；是否使用由产品的查询计划和实际数据决定。
+- **事务**：把一组操作作为工作单元，并通过提交或回滚结束；部分系统支持保存点，以便事务内局部回滚。ACID 常指原子性（整组操作全成或全撤）、一致性（操作前后满足约束）、隔离性（并发事务如何互相可见）和持久性（提交结果在故障恢复后保持）。具体支持、隔离级别、可回滚范围、保存点语法和持久性保障取决于产品与配置。
+
+MySQL 和 PostgreSQL 的命令、类型及实现差异分别见后文；其他关系型产品也可能有不同的限制和扩展。
+
+## 5. 参考资料
+
+- 模型分类与适用场景：[Microsoft Learn：Understand data models](https://learn.microsoft.com/en-us/azure/architecture/data-guide/technology-choices/understand-data-store-models)
+- 各模型示例：[Redis 键和值](https://redis.io/docs/latest/develop/using-commands/keyspace/)、[MongoDB 文档模型](https://www.mongodb.com/docs/manual/core/document/)、[Neo4j 图数据库概念](https://neo4j.com/docs/getting-started/appendix/graphdb-concepts/)、[InfluxDB 数据元素](https://docs.influxdata.com/influxdb/v2/reference/key-concepts/data-elements/)
+- 向量检索示例：[pgvector](https://github.com/pgvector/pgvector) 是 PostgreSQL 的向量相似度搜索扩展。
+- ORM 与迁移资料：[SQLAlchemy 2.0 Declarative Mapping Styles](https://docs.sqlalchemy.org/en/20/orm/declarative_styles.html)、[Alembic Auto Generating Migrations](https://alembic.sqlalchemy.org/en/latest/autogenerate.html?highlight=target_metadata)。
+
+---
+
 # MySQL 学习笔记
 
-本文面向初学者，以 MySQL 8.0 为参考版本。不同小版本、SQL 模式、权限和存储引擎可能影响行为；使用 `SELECT VERSION();` 查看服务器版本。本文示例**未在 MySQL 实例中实测**，预期结果供学习参考，执行前请在测试环境验证。
+本文面向初学者，以 MySQL 8.0 为参考版本。关系型数据库通用概念见前面的[数据库通用知识](#数据库通用知识)章节；本部分重点介绍 MySQL 的命令和行为。不同小版本、SQL 模式、权限和存储引擎可能影响行为；使用 `SELECT VERSION();` 查看服务器版本。本文示例**未在 MySQL 实例中实测**，预期结果供学习参考，执行前请在测试环境验证。
 
 已参考 Oracle 官方 MySQL 8.0 手册核对 `ALTER TABLE ... MODIFY`、`GROUPING()` 与 `ROLLUP`、DDL 隐式提交、`mysqldump --single-transaction` 和日期时间类型的基本行为。外键具体限制、数值类型版本差异、备份权限和对象导出选项、账户认证配置尚未逐项核实，请对照实际环境和文末资料检查。
 
 除特别标注的独立示意外，下面按章节顺序在全新测试库 `school` 中执行；不要重复执行建表或插入语句。示例中的 SQL 通常以分号结尾，客户端会显示查询结果或受影响行数；具体提示随客户端而异。
 
-## 1. 数据库与 MySQL 入门
+## 1. MySQL 服务端与客户端
 
+数据库系统、关系型表结构和客户端-服务端架构的通用概念见[数据库通用知识](#数据库通用知识)。MySQL 的服务端进程名为 `mysqld`；客户端通过网络连接它发送 SQL，数据由服务端管理并持久化到磁盘。客户端程序本身不保存数据库记录。
 
-### 1.1 数据库解决什么问题
-
-数据库管理系统（DBMS）用于管理和查询数据；关系型数据库使用表及其关系组织数据。MySQL 是一种数据库管理系统。
-
-### 1.2 数据库、表、行和列
-
-数据库包含表，表由列（字段）定义数据，每一行是一条记录。例如学生表的一行可以记录一名学生的姓名和成绩。数据库与 `SCHEMA` 在 MySQL 中通常可互换使用。
-
-### 1.3 MySQL 服务端与客户端
-
-MySQL 采用**客户端-服务端**架构：服务端（`mysqld` 进程）管理数据，数据文件存在硬盘上，重启不丢；客户端通过网络连接服务端并发送操作请求，客户端本身不存数据。
 ```mermaid
 flowchart LR
-    Client[客户端] --> Server[MySQL 服务端]
-    Server --> DB[数据库]
-    DB --> Table[数据表]
-    Table --> Row[行：一条记录]
-    Table --> Column[列：字段定义]
+    Client[MySQL 客户端] -->|SQL 请求| Server[MySQL 服务端 mysqld]
+    Server --> Storage[(MySQL 数据存储)]
 ```
-
-### 1.4 SQL 是什么
-
-SQL 是操作数据库的语言：`CREATE`、`ALTER` 等 DDL 定义结构；`INSERT`、`UPDATE`、`DELETE` 修改数据；`SELECT` 查询；`GRANT`、`REVOKE` 管理权限；`COMMIT`、`ROLLBACK` 控制事务。
 
 ## 2. 连接 MySQL 与操作数据库
 
@@ -58,7 +121,7 @@ USE school;                                   -- 选择后续操作的数据库
 SELECT DATABASE();                            -- 返回当前库名 school
 SHOW TABLES;                                  -- 新库中通常没有表
 ```
-已有同名库时创建会失败；请使用独立测试环境。
+在 MySQL 中，`SCHEMA` 通常可与 `DATABASE` 互换使用；其他数据库的术语关系不一定相同。已有同名库时创建会失败；请使用独立测试环境。
 
 ### 2.3 查看数据库定义与删除数据库
 
@@ -67,13 +130,13 @@ SHOW TABLES;                                  -- 新库中通常没有表
 ## 3. 认识并创建数据表
 
 
-### 3.1 表结构：字段名、数据类型和记录
+### 3.1 MySQL 表结构与列类型
 
-表由列和行组成：字段名标识列，数据类型决定列可存储的值和操作方式，每一行是一条记录。
+表、行、列和数据类型的通用概念见[数据库通用知识](#数据库通用知识)。下面聚焦 MySQL 8.0 的列类型、取值范围和建表写法；其他数据库的类型名称与范围可能不同。
 
 ### 3.2 常用数据类型
 
-建表时要为每列指定类型，它决定可存储的值和操作方式。
+以下是 MySQL 8.0 的常见列类型及其行为。
 
 #### 整数类型
 
@@ -147,7 +210,7 @@ SHOW TABLES;                                  -- 新库中通常没有表
 
 ### 3.3 创建第一张表
 
-先创建一张简单的学生表，后面再学习约束与表之间的关系。列名后的类型是对输入数据的要求；`NULL` 表示缺失或未知。
+先创建一张简单的 MySQL 学生表，后面再演示 MySQL 约束与表关系。列类型按上节选择；`NULL` 的通用语义见[数据库通用知识](#数据库通用知识)。
 
 ```sql
 CREATE TABLE students (
@@ -249,7 +312,7 @@ ALTER TABLE students
 
 ## 4. 数据的增删改查
 
-本章沿用前面创建的空 `students` 表，按顺序执行练习。每条修改语句执行后，客户端通常显示操作状态和受影响行数。
+增删改查的概念见[数据库通用知识](#数据库通用知识)。本章沿用前面创建的空 `students` 表，展示 MySQL 8.0 的 SQL 写法和执行结果；按顺序执行练习，每条修改语句后客户端通常显示操作状态和受影响行数。
 
 ### 4.1 增：插入数据
 
@@ -416,21 +479,20 @@ SELECT id, name FROM students ORDER BY id ASC LIMIT 1 OFFSET 0;
 ## 5. 约束与表设计
 
 
-### 5.1 为什么需要约束
+### 5.1 添加约束前检查数据
 
-约束让数据库检查数据规则。先检查数据是否符合规则，再添加约束；已有数据不符合时修改可能失败。
-
+约束的通用作用和主键、唯一键、外键的区别见[数据库通用知识](#数据库通用知识)。修改表结构前应检查现有数据是否符合新规则；已有数据不符合时，ALTER 操作可能失败。
 
 ### 5.2 非空与默认值：NOT NULL、DEFAULT
 
-- `NOT NULL` 禁止缺失值；`DEFAULT` 为未提供的值指定默认值。未知值不等于 0 或空字符串。
+`NOT NULL` 和 `DEFAULT` 的通用语义见公共章节。MySQL 的默认值写法与 SQL 模式会影响实际结果；下面的 `CURRENT_TIMESTAMP` 例子展示 MySQL 时间列的默认值。
 
 ### 5.3 唯一标识：主键、唯一键和自增
 
-- `PRIMARY KEY` 唯一标识记录且不能为 `NULL`；一表最多一个主键，可以包含多列。
-- `UNIQUE` 约束唯一性；MySQL 唯一索引允许多个 `NULL`，与主键不同。
+主键与唯一约束的通用语义见公共章节。MySQL 的具体行为包括：
+
+- MySQL 唯一索引允许多个 `NULL`；这与不允许为空的主键不同。
 - `AUTO_INCREMENT` 生成整数编号，通常用于主键；编号不保证连续，也不代表业务时间顺序。
-- 外键约束表间引用，第 7 章介绍。
 
 ### 5.4 字符集与排序规则
 
@@ -457,11 +519,12 @@ ALTER TABLE students MODIFY COLUMN id INT UNSIGNED NOT NULL AUTO_INCREMENT,
 
 ### 6.1 聚合函数：COUNT、SUM、AVG、MIN、MAX
 
-聚合函数把多行汇总：`COUNT(*)` 数行，`COUNT(score)` 只数非 `NULL` 成绩，`SUM`、`AVG`、`MIN`、`MAX` 分别求和、平均、最小和最大。
+聚合函数和 `COUNT(*)`、`COUNT(column)` 的区别见[数据库通用知识](#数据库通用知识)。下面的查询示例展示 MySQL 中这些函数的用法。
 
 ### 6.2 分组：GROUP BY
 
-`GROUP BY` 将满足条件的行按指定列分组，聚合函数分别计算各组；下面的示例同时使用 `HAVING` 筛选分组。
+`GROUP BY` 和 `HAVING` 的分组阶段见公共章节。下面展示 MySQL 的写法；`ONLY_FULL_GROUP_BY` 等 SQL 模式会影响非聚合列的合法性。
+
 ```sql
 SELECT class_id, COUNT(*) AS student_count, AVG(score) AS avg_score
 FROM students
@@ -471,11 +534,11 @@ HAVING COUNT(*) >= 2        -- 分组后过滤汇总结果
 ORDER BY avg_score DESC;
 ```
 
-输入是当前学生记录；结果一行：班级 1、人数 2、平均成绩 90.500000（显示精度可能不同）。`WHERE` 过滤行，`HAVING` 过滤组；非聚合列须满足分组规则，`ONLY_FULL_GROUP_BY` 等模式会影响查询是否合法。
+输入是当前学生记录；结果一行：班级 1、人数 2、平均成绩 90.500000（显示精度可能不同）。`WHERE` 与 `HAVING` 的通用阶段区别见前面的公共章节；MySQL 的 `ONLY_FULL_GROUP_BY` 等模式还会检查非聚合列是否符合分组规则。
 
 ### 6.3 筛选分组：HAVING
 
-`HAVING` 在分组后筛选汇总结果；上例保留人数至少为 2 的班级。`WHERE` 则在分组前筛选原始行。
+`HAVING` 与 `WHERE` 的通用区别见公共章节；上面的 MySQL 示例保留人数至少为 2 的班级。
 
 ### 6.4 小计和总计：WITH ROLLUP
 
@@ -496,24 +559,12 @@ GROUP BY class_id, age WITH ROLLUP;
 
 ### 7.1 一对一、一对多和多对多
 
-一对一可在一侧的外键上加 `UNIQUE`；一对多通常在多的一侧保存另一侧的键；多对多通常用中间表记录双方的键。
-```mermaid
-erDiagram
-    CLASSES o|--o{ STUDENTS : "包含"
-    CLASSES {
-        int id PK
-        varchar name
-    }
-    STUDENTS {
-        int id PK
-        int class_id FK
-        varchar name
-    }
-```
+关系基数和外键的通用设计见[数据库通用知识](#数据库通用知识)。下面的章节用 MySQL 建立外键并演示连接查询。
 
 ### 7.2 外键：建立并约束表之间的关系
 
-下面创建班级表，再给学生表添加外键。已存在的班级编号 1 必须能在父表找到。
+下面用 MySQL 创建班级表并添加外键；已存在的班级编号 1 必须能在父表找到。
+
 ```sql
 CREATE TABLE classes (
     id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
@@ -530,6 +581,8 @@ SHOW CREATE TABLE students;
 
 ### 7.3 内连接与外连接
 
+连接查询的通用概念见[数据库通用知识](#数据库通用知识)。以下示例展示 MySQL 的 JOIN 写法和常见结果差异。
+
 ```sql
 -- 内连接只返回匹配的学生和班级。
 SELECT s.name, c.name AS class_name
@@ -544,7 +597,7 @@ FROM classes AS c LEFT JOIN students AS s ON s.class_id = c.id;
 
 ### 7.4 子查询与 EXISTS
 
-子查询是嵌入另一语句的查询，可返回单值、候选集合或作为 `FROM` 的派生表；`EXISTS` 检查是否存在行。
+子查询和 `EXISTS` 的通用概念见[数据库通用知识](#数据库通用知识)。以下示例展示 MySQL 中的常见用法。
 
 ```sql
 SELECT name FROM students
@@ -563,6 +616,8 @@ FROM (SELECT class_id, AVG(score) AS avg_score
 
 ### 7.5 联合查询：UNION
 
+`UNION` 的通用用途见[数据库通用知识](#数据库通用知识)。下面展示 MySQL 中 `UNION ALL` 的写法。
+
 ```sql
 SELECT name FROM classes WHERE id = 1
 UNION ALL
@@ -578,9 +633,9 @@ SELECT name FROM classes WHERE id = 2;
 
 存储引擎负责表的存储和操作；`SHOW ENGINES;` 返回服务器可用引擎。InnoDB 是 MySQL 8.0 默认引擎，支持事务和外键；MyISAM 不提供事务和外键支持。物理文件布局依版本和配置变化。
 
-### 8.2 事务解决什么问题
+### 8.2 MySQL 中的事务
 
-事务把多个操作作为工作单元。以下是独立的转账流程示意，`accounts` 未在本文创建，不能直接接着运行：
+事务和 ACID 的通用概念见[数据库通用知识](#数据库通用知识)。以下是独立的转账流程示意，`accounts` 未在本文创建，不能直接接着运行；实际事务支持还要求表使用支持事务的存储引擎。
 
 ```sql
 START TRANSACTION;
@@ -594,16 +649,11 @@ COMMIT;
 
 ### 8.3 提交、回滚与保存点
 
-`START TRANSACTION` 开始，`COMMIT` 提交，`ROLLBACK` 撤销可回滚修改；应用须检查每步结果及异常，表也须支持事务。自动提交下普通单条语句通常各自提交。`SAVEPOINT point_name` 设置保存点，`ROLLBACK TO SAVEPOINT point_name` 回退到该点但不结束事务。一些 DDL 会隐式提交，不能假设所有操作均可回滚。
+事务开始、提交、回滚和保存点的通用语义见公共章节。MySQL 使用 `START TRANSACTION`、`COMMIT`、`ROLLBACK`、`SAVEPOINT point_name` 和 `ROLLBACK TO SAVEPOINT point_name`。自动提交下普通单条语句通常各自提交；部分 DDL 会隐式提交，影响回滚范围。表还必须使用支持事务的存储引擎，不能假设所有操作都可撤销。
 
 ### 8.4 事务的 ACID 特性
 
-ACID 描述事务的四个方面：
-
-- **原子性**：可回滚的扣款和入账整体提交或撤销。
-- **一致性**：事务前后满足业务约束；数据库约束和应用检查共同维护。
-- **隔离性**：并发事务的可见性受隔离级别、锁和访问方式约束，并非完全互不影响。
-- **持久性**：提交后更改应在正常恢复后仍可见，实际保障依赖配置及存储环境。
+ACID 的四个目标及其限制见[数据库通用知识](#数据库通用知识)。在 MySQL 中，实际隔离行为、持久性保障和可回滚操作还受存储引擎、服务器配置及具体语句影响。
 
 ## 9. 数据库对象与编程
 
@@ -732,25 +782,21 @@ mysql -u restore_user -p school < school.sql
 
 # PostgreSQL 学习笔记
 
-> 以 `lm-agent` 项目的匿名聊天持久化实现为蓝本，面向零基础读者，从概念到代码逐步讲解 PostgreSQL 的核心用法。示例代码基于 SQLAlchemy 2.x 异步 ORM + asyncpg 驱动，部分概念（引擎、会话、迁移）与 MySQL 篇有对应关系，可对照阅读。
+> 以 `lm-agent` 项目的匿名聊天持久化实现为蓝本，面向零基础读者，从概念到代码逐步讲解 PostgreSQL 的核心用法。关系型数据库通用概念见前面的[数据库通用知识](#数据库通用知识)；本部分保留 PostgreSQL 17 行为以及 SQLAlchemy 2.x 异步 ORM、asyncpg 和 Alembic 的项目示例。
 
 ---
 
 ## PG-1. PostgreSQL 是什么
 
-### 概念
+### PostgreSQL 服务端与客户端
 
-PostgreSQL（常简写为 PG）是一个**关系型数据库管理系统**。和 MySQL 一样采用**客户端-服务端**架构：
+PostgreSQL（常简写为 PG）是本项目使用的关系型数据库；关系型数据库和客户端-服务端架构的通用概念见前面的[数据库通用知识](#数据库通用知识)。服务端进程名为 `postgres`，负责管理 `PGDATA` 数据目录中的持久化数据；常见客户端包括 `psql` 和 Python 的 `asyncpg` 驱动。
 
 ```mermaid
 flowchart LR
-    Client[客户端<br/>psql / Python asyncpg] -->|网络连接| Server[PostgreSQL 服务端<br/>postgres 进程]
-    Server --> Disk[(硬盘<br/>PGDATA 目录)]
+    Client[psql / Python asyncpg] -->|网络连接| Server[PostgreSQL 服务端 postgres]
+    Server --> Disk[(PGDATA 数据目录)]
 ```
-
-- **PostgreSQL 服务端**：一个常驻后台的进程（`postgres`），负责管理数据。数据文件存在硬盘上（`PGDATA` 目录），服务重启后数据仍在——和存在进程内存里不同，程序退出也不会丢失。
-- **客户端**：通过网络连接服务端发送 SQL。比如你用 `psql` 命令行、Python 代码里的 `asyncpg` 驱动，都是客户端。客户端本身不存数据。
-- **关系型**：数据以**表**的形式组织。每张表像一个 Excel 工作表：行是一条记录，列是一种属性。表之间通过外键建立关联——比如"这条消息属于哪个会话"。
 
 ### 为什么聊天历史需要数据库
 
@@ -761,9 +807,9 @@ flowchart LR
 
 换成 PostgreSQL 后：数据写入硬盘，重启不丢；所有后端实例连同一个数据库，读写一致。
 
-### 表、行、列
+### 本项目的数据表
 
-以本项目为例，三张表的关系：
+表、列和关系基数的通用概念见[数据库通用知识](#数据库通用知识)。本项目用三张 PostgreSQL 表保存匿名用户、会话和消息：
 
 ```
 users（用户）
@@ -777,9 +823,9 @@ conversations（会话）
 messages（消息）
 ```
 
-- `users` 表：一行 = 一个匿名访客。列：`id`、`anonymous_token_hash`、`created_at`、`last_seen_at`。
-- `conversations` 表：一行 = 一个聊天会话。列：`id`、`user_id`（指向 users 的某一行）、`title`、`updated_at`。
-- `messages` 表：一行 = 一条消息。列：`id`、`conversation_id`（指向 conversations 的某一行）、`role`、`content`、`sequence`。
+- `users` 表保存匿名访客；关键列包括 `id`、`anonymous_token_hash`、`created_at`、`last_seen_at`。
+- `conversations` 表保存聊天会话；`user_id` 指向所属用户，另有 `title`、`updated_at` 等列。
+- `messages` 表保存聊天消息；`conversation_id` 指向所属会话，另有 `role`、`content`、`sequence` 等列。
 
 ---
 
@@ -845,74 +891,72 @@ async def get_async_session():
 
 ### 概念
 
-ORM（Object-Relational Mapping，对象关系映射）让你用 Python 类来描述数据库表。一个类 = 一张表，一个属性 = 一列，一个实例 = 一行。
+`User` 模型类、Python 对象与数据库列之间的对应关系见前面的[数据库通用知识](#数据库通用知识)。下面用本项目说明 SQLAlchemy 2.x 如何通过 `DeclarativeBase`、`Mapped` 和 `mapped_column` 把 Python 模型映射到 PostgreSQL 表。
 
-SQLAlchemy 2.x 推荐用 `DeclarativeBase` + `Mapped` 类型注解的方式，比旧式的 `Column()` 写法更清晰。
-
-### 基类
+### 声明式基类 Base
 
 ```python
 from sqlalchemy.orm import DeclarativeBase
 
 class Base(DeclarativeBase):
-    pass  # 所有模型都继承它，Alembic 通过它发现所有的表
+    pass  # 为本项目 ORM 模型提供统一的声明式基类
 ```
+
+本项目的 `User`、`Conversation` 和 `Message` 等模型都继承此类。具体模型代码见下文；`Base.metadata` 与 Alembic 的关系见前面的公共章节。
 
 ### 字段类型对照
 
-| Python 类型注解 | SQLAlchemy 列类型 | PostgreSQL 列类型 | 用途 |
-|:--|:--|:--|:--|
-| `Mapped[str]` + `String(32)` | `String` | `VARCHAR(32)` | 短文本（ID、角色） |
-| `Mapped[str]` + `Text` | `Text` | `TEXT` | 长文本（消息内容） |
-| `Mapped[int]` + `Integer` | `Integer` | `INTEGER` | 整数（消息序号） |
-| `Mapped[datetime]` + `DateTime(timezone=True)` | `DateTime` | `TIMESTAMPTZ` | 带时区的时间戳 |
-| `Mapped[dict \| None]` + `JSON` | `JSON` | `JSONB` | 结构化数据（PDF 来源） |
+数据类型选型的通用原则见[数据库通用知识](#数据库通用知识)。下表展示 SQLAlchemy 2.x 类型在本项目 PostgreSQL 模型中的对应关系。
 
-### 代码：`src/db/models.py`（User 模型）
+| Python 类型注解 | SQLAlchemy 列类型 | PostgreSQL 列类型 | 项目用途示例 |
+|:--|:--|:--|:--|
+| `Mapped[str]` + `UUID_TYPE` | `Uuid(as_uuid=False)` | `UUID` | 用户、会话和消息的 ID |
+| `Mapped[str]` + `String(16)` | `String` | `VARCHAR(16)` | 消息角色 `role` |
+| `Mapped[str]` + `String(64)` | `String` | `VARCHAR(64)` | 匿名凭证哈希 |
+| `Mapped[str]` + `Text` | `Text` | `TEXT` | 消息正文 `content` |
+| `Mapped[int]` | 根据注解推断为 `Integer` | `INTEGER` | 消息序号 `sequence` |
+| `Mapped[datetime]` + `DateTime(timezone=True)` | `DateTime` | `TIMESTAMPTZ` | 带时区的时间戳 |
+| `Mapped[dict \| None]` + `JSON_TYPE` | `JSON`，PostgreSQL 方言变体 | `JSONB` | PDF 来源等结构化数据 |
+
+### 代码摘录：`src/db/models/user.py`（User 模型）
 
 ```python
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, DateTime
-from sqlalchemy.orm import Mapped, mapped_column
 
-def _uuid_pk() -> str:
-    """生成 32 位十六进制主键（无横杠的 UUID）"""
-    return uuid.uuid4().hex  # 例：'a1b2c3d4e5f6...'
+from sqlalchemy import DateTime, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from db.base import Base
+from db.types import UUID_TYPE
+
+def _new_uuid() -> str:
+    return str(uuid.uuid4())
 
 def _utcnow() -> datetime:
-    """返回当前 UTC 时间 —— 数据库里永远存 UTC，避免时区混乱"""
     return datetime.now(timezone.utc)
 
 class User(Base):
-    __tablename__ = "users"  # 数据库里对应的表名
+    __tablename__ = "users"
 
-    # 主键：唯一标识一行。default=_uuid_pk 表示插入时不传 ID 就自动生成
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid_pk)
-
-    # 匿名凭证的 SHA-256 哈希
-    # unique=True  → 全表唯一，重复插入会报错
-    # index=True   → 自动建索引，加速按哈希查找用户
-    # nullable=False → 不允许空值
+    id: Mapped[str] = mapped_column(UUID_TYPE, primary_key=True, default=_new_uuid)
     anonymous_token_hash: Mapped[str] = mapped_column(
         String(64), unique=True, nullable=False, index=True
     )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
-    # 创建时间，插入时自动赋值为当前 UTC 时间
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow
-    )
-
-    # 最近活动时间，更新用户时手动修改
-    last_seen_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow
+    conversations: Mapped[list["Conversation"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
     )
 ```
 
-> **`String(32)` vs `String(64)` vs `Text`**：
-> - `String(n)` 存有上限的短文本，`n` 是最大字符数。适合 ID、哈希值等长度固定的数据。
-> - `Text` 存无上限的长文本，适合消息内容这种长度不可预测的数据。
-> - 在 PostgreSQL 里 `String` 和 `Text` 性能几乎一样，选哪个主要看语义。
+`default=_new_uuid` 和 `default=_utcnow` 是 SQLAlchemy 侧的插入默认值；字段未赋值时，在执行 INSERT 时调用，并不是额外的数据库列。`last_seen_at` 没有配置 `onupdate`，所以用户活动时需由应用主动更新。
+
+> **`UUID_TYPE`、`String(64)` 与 `Text`**：
+> - `UUID_TYPE` 是项目封装的 UUID 类型，Python 侧按字符串使用；底层数据库类型由 SQLAlchemy 方言处理。
+> - `String(64)` 用于最多 64 个字符的哈希值；`unique=True` 要求值不重复，`nullable=False` 禁止空值，`index=True` 为查询建立索引。
+> - `Text` 用于长度变化较大的消息正文，见后面的 `Message.content` 字段。
 
 ---
 
@@ -920,7 +964,7 @@ class User(Base):
 
 ### 概念
 
-**外键**（Foreign Key）是关系型数据库的核心概念。它让一张表的一列指向另一张表的主键，从而建立"属于"关系。
+外键的通用概念见[数据库通用知识](#数据库通用知识)。本项目通过 `conversations.user_id` 和 `messages.conversation_id` 指向父表记录：
 
 ```text
 conversations.user_id → users.id
@@ -941,7 +985,7 @@ messages.conversation_id → conversations.id
 
 ### 级联删除
 
-当一条 users 记录被删除时，它下属的 conversations 和 messages 应该一起删除。这通过 `ondelete="CASCADE"` 实现：
+级联处理的通用概念见[数据库通用知识](#数据库通用知识)。本项目希望删除用户时一并删除其会话和消息；数据库通过 `ondelete="CASCADE"` 实现这一规则，SQLAlchemy ORM 另有自己的级联配置：
 
 ```text
 删除 user → 自动删除该 user 的所有 conversations
@@ -950,56 +994,55 @@ messages.conversation_id → conversations.id
 
 级联删除在数据库层面执行（由 PostgreSQL 负责），不需要 Python 代码逐条删，效率很高。
 
-### 代码：Conversation 和 Message 的关系
+### 代码摘录：`src/db/models/conversation.py` 与 `message.py`
+
+以下省略两个文件中重复定义的 UUID 和 UTC 时间辅助函数：
 
 ```python
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from db.base import Base
+from db.types import JSON_TYPE, UUID_TYPE
+
 class Conversation(Base):
     __tablename__ = "conversations"
 
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid_pk)
-
-    # ★ ForeignKey：这列的值必须是 users 表中某行的 id
-    #    ondelete="CASCADE"：users 中的行被删 → 对应的 conversations 也删
+    id: Mapped[str] = mapped_column(UUID_TYPE, primary_key=True, default=_new_uuid)
     user_id: Mapped[str] = mapped_column(
-        String(32), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        UUID_TYPE, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
+    title: Mapped[str] = mapped_column(String(512), default="新会话")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
-    title: Mapped[str] = mapped_column(String(255), nullable=False, default="新会话")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
-
-    # ★ relationship：在 Python 里通过 conversation.user 拿到 User 对象
-    #    back_populates 和 User 模型里的 conversations 属性配对
-    user: Mapped["User"] = relationship("User", back_populates="conversations")
-
-    # ★ 一对多 + 级联：删除 conversation 时自动删除其 messages
-    #    order_by：每次访问 messages 时按 sequence 升序排列
+    user: Mapped["User"] = relationship(back_populates="conversations")
     messages: Mapped[list["Message"]] = relationship(
-        "Message",
         back_populates="conversation",
         cascade="all, delete-orphan",
         order_by="Message.sequence",
     )
 
+    __table_args__ = (Index("ix_conversations_user_updated", "user_id", "updated_at"),)
+
 
 class Message(Base):
     __tablename__ = "messages"
 
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid_pk)
-
-    # ForeignKey 指向 conversations 表
+    id: Mapped[str] = mapped_column(UUID_TYPE, primary_key=True, default=_new_uuid)
     conversation_id: Mapped[str] = mapped_column(
-        String(32), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+        UUID_TYPE, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
     )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    sources: Mapped[dict | None] = mapped_column(JSON_TYPE, nullable=True)
+    sequence: Mapped[int] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
-    role: Mapped[str] = mapped_column(String(16), nullable=False)   # "user" 或 "assistant"
-    content: Mapped[str] = mapped_column(Text, nullable=False)      # 消息文本
-    sources: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # PDF 来源（仅助手消息）
-    sequence: Mapped[int] = mapped_column(Integer, nullable=False)  # 消息在会话中的序号
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    conversation: Mapped["Conversation"] = relationship(back_populates="messages")
 
-    # 反向关系
-    conversation: Mapped["Conversation"] = relationship("Conversation", back_populates="messages")
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "sequence", name="uq_message_sequence"),
+    )
 ```
 
 > **`cascade="all, delete-orphan"` vs `ondelete="CASCADE"`**：
@@ -1013,9 +1056,7 @@ class Message(Base):
 
 ### 概念
 
-**索引**就像书的目录。没有索引时，查"anonymous_token_hash 等于某个值的用户"需要逐行扫描全部用户——行数越多越慢。建了索引后，PostgreSQL 可以直接定位到匹配的行，速度从 O(n) 降到 O(log n)。
-
-代价：索引本身占用磁盘空间，插入和更新会稍慢（因为要同时更新索引）。所以只在**经常作为查询条件的列**上建索引。
+索引的通用作用和存储、写入开销见[数据库通用知识](#数据库通用知识)。PostgreSQL 是否使用某个索引由查询计划器根据统计信息、查询条件和成本估算决定；后文用 `EXPLAIN` 查看具体计划。
 
 ### 本项目用到的索引
 
@@ -1023,7 +1064,7 @@ class Message(Base):
 |------|------|------|
 | `users.anonymous_token_hash` | 单列唯一索引 | 每次请求都要"按 Cookie 哈希查用户"，这是最高频查询 |
 | `ix_conversations_user_updated` | 复合索引 `(user_id, updated_at)` | 会话列表接口按"某个用户的会话，按时间倒序"查询 |
-| `uq_message_seq` | 唯一约束 `(conversation_id, sequence)` | 保证同一个会话里不会有两个序号相同的消息 |
+| `uq_message_sequence` | 唯一约束 `(conversation_id, sequence)` | 保证同一个会话里不会有两个序号相同的消息 |
 
 ### 代码
 
@@ -1042,7 +1083,7 @@ class Conversation(Base):
 # 唯一约束：在 __table_args__ 里用 UniqueConstraint
 class Message(Base):
     __table_args__ = (
-        UniqueConstraint("conversation_id", "sequence", name="uq_message_seq"),
+        UniqueConstraint("conversation_id", "sequence", name="uq_message_sequence"),
     )
 ```
 
@@ -1300,6 +1341,8 @@ result = await asyncio.to_thread(
 
 ### 异常与回滚
 
+事务提交和回滚的通用概念见[数据库通用知识](#数据库通用知识)。下面展示 SQLAlchemy `AsyncSession` 的异常处理写法。
+
 ```python
 try:
     await session.commit()
@@ -1394,7 +1437,7 @@ user = await session.execute(
 |------|------|
 | `src/db/__init__.py` | 包的公开入口 |
 | `src/db/engine.py` | 异步引擎、会话工厂、FastAPI 依赖 |
-| `src/db/models.py` | `User`、`Conversation`、`Message` 三个 ORM 模型 |
+| `src/db/models/` | `user.py`、`conversation.py`、`message.py` 中的 ORM 模型 |
 | `src/core/auth.py` | 匿名 Cookie 的签发、解析、哈希和用户查找 |
 | `src/core/cleanup.py` | 每天清理超过一年未活动的匿名用户 |
 | `src/core/config.py` | `database_url` 等数据库相关配置项 |
