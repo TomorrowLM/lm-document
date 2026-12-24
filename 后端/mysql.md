@@ -1,14 +1,12 @@
-# 数据库通用知识
+# 关系型数据库通用知识
 
-本章先学习关系型数据库中的表、查询、约束和事务，再了解数据库迁移、应用访问和不同数据模型。SQL 示例使用常见写法，类型、语法及行为以所用数据库的版本为准。
+本章介绍关系型数据库中的表、查询、约束、事务、迁移和应用访问，并简要比较其他数据模型。SQL 示例用于说明概念；类型、语法及行为以所用数据库的版本为准。
 
 ## 1. 为什么需要数据库
 
 程序运行时可以把数据放在内存里，但程序退出后，内存中的数据通常就消失了；多个应用进程也不会自动共享各自的内存。数据库管理系统（DBMS）是管理数据及访问权限的软件；数据库则是它组织和保存的数据及其结构。应用借助 DBMS 在不同运行期间读取数据，也可以让多个进程访问同一份持久化记录。
 
 应用一般通过客户端、驱动或软件开发工具包（SDK）向数据库发送请求。数据库可以是独立服务，也可以是嵌入应用的本地数据库库。数据库的并发、备份和故障恢复能力随产品而异，选型时要按需求核实。
-
-应用访问数据库时，通常由数据库库或 ORM 组织操作，通过数据库驱动与数据库通信。连接池可以管理和复用连接，减少反复建立连接的开销；连接如何建立、关闭和复用取决于所用工具和数据库。
 
 ## 2. 认识关系型数据库与数据表
 
@@ -39,7 +37,7 @@ CREATE TABLE students (
 
 ## 3. 数据的增删改查
 
-SQL（结构化查询语言）是关系型数据库常用的操作语言。以下语句以刚创建的表为例：
+SQL（结构化查询语言）是关系型数据库常用的操作语言。第 2 节创建的 `students` 表供后续例子使用；除明确说明外，各段 SQL 用于分别说明操作，不要把所有修改语句当作一套连续练习。
 
 ```sql
 -- 显式指定列和值，避免依赖列的顺序。
@@ -87,7 +85,7 @@ GROUP BY class_id
 HAVING COUNT(*) >= 2;
 ```
 
-`WHERE` 在分组前筛选行，`GROUP BY` 将剩余行分组，`HAVING` 在分组后筛选组。示例中两条插入记录若都仍存在，会得到班级 1 的人数和平均成绩；如果已执行前面的删除，则不足两人，不返回该组。聚合函数对空值的处理和输出类型应结合所用产品确认。
+`WHERE` 在分组前筛选行，`GROUP BY` 将剩余行分组，`HAVING` 在分组后筛选组。若以第 3 节刚插入的两条记录为基础，班级 1 有两名学生，平均成绩为 82.25；若已执行删除示例，则该组不足两人，不会返回。聚合函数对空值的处理和输出类型应结合所用产品确认。
 
 ## 6. 多表关系与查询
 
@@ -131,11 +129,11 @@ ACID 概括事务的目标：原子性是一组操作全成或全撤；一致性
 
 应用通过客户端或数据库驱动发送请求并接收结果；连接池管理可复用的连接，减少反复建立连接的开销。具体连接方式因数据库和驱动而异。
 
-应用可以直接使用数据库驱动或 SDK，也可以使用 ORM（对象关系映射）把程序对象映射到关系型表。ORM 模型是应用层的映射定义，不是数据库自身的通用接口。
+应用可以直接使用数据库驱动或 SDK，也可以使用 ORM（对象关系映射）把程序对象映射到关系型表。ORM 模型是应用层的映射定义，不是数据库自身的通用接口。下面以 Python 生态中的 SQLAlchemy 和 Alembic 为例；它们可用于多种关系型数据库，具体能力取决于驱动、数据库方言和迁移支持，并非所有数据库项目都必须使用。
 
-- **SQLAlchemy**：Python 数据库工具库，提供数据库连接、SQL 执行和 ORM 等能力。
+- **SQLAlchemy**：Python 数据库工具库，提供数据库连接、SQL 执行和 ORM 等能力；其中 Engine 管理连接，Session 组织一组读写操作。
 - **ORM 模型**：可以使用 SQLAlchemy 的 ORM，通过 Python 类描述表和字段，并将对象映射到数据库记录。
-- **Alembic**：数据库迁移工具；配置模型的表定义后，可以比较数据库当前结构，辅助生成结构变更脚本。生成脚本后需要检查并执行迁移，模型修改不会自动更新已有表。
+- **Alembic**：常与 SQLAlchemy 配合使用的数据库迁移工具；配置模型的表定义后，可以比较数据库当前结构，辅助生成结构变更脚本。生成脚本后需要检查并执行迁移，模型修改不会自动更新已有表。具体配置和命令见 [PG-7：版本化管理表结构](#pg-7-版本化管理表结构alembic-迁移)。
 
 以 `Student` 为例：
 
@@ -147,13 +145,11 @@ ACID 概括事务的目标：原子性是一组操作全成或全撤；一致性
 | `session.add(student)` | 把对象交给 Session 跟踪 | 尚未提交为持久化记录 |
 | 提交 Session | 刷新待写入对象并完成事务 | 成功后产生对应数据库行 |
 
-SQLAlchemy 的 Session 是一组数据库操作的工作单元，不是数据库连接；提交时，它刷新待写入的对象并完成事务。
+SQLAlchemy 的 Session 是一组数据库操作的工作单元，不是数据库连接；提交时，它刷新待写入的对象并完成事务。只定义或修改 ORM 模型不会自动创建或变更已有数据库表，仍需执行 DDL 或迁移。
 
-只有 DDL 或迁移在数据库中建立了表结构，数据库才有真实的表和列。
+SQLAlchemy 2.x 常用 `DeclarativeBase` 建立声明式基类 `Base`，模型类再继承它。`Base` 不是表，也不负责连接；它关联的 `Base.metadata` 汇集映射表的结构定义。SQLAlchemy 也支持其他映射方式，`DeclarativeBase` 不适用于所有 ORM 或数据库。Alembic 可使用该 metadata 与数据库当前结构比较并生成候选迁移；模型修改不会自动改变已有数据库结构。
 
-SQLAlchemy 2.x 常用 `DeclarativeBase` 建立声明式基类 `Base`，模型类再继承它。`Base` 不是表，也不负责连接；它关联的 `Base.metadata` 汇集映射表的结构定义。Engine 和 Session 负责连接与读写；Alembic 可以使用 metadata 比较模型结构与数据库结构并生成候选迁移。SQLAlchemy 也支持其他映射方式，`DeclarativeBase` 不适用于所有 ORM 或数据库。
-
-## 10. 何时选择不同的数据模型
+## 10. 关系型数据库与其他数据模型的选择
 
 关系型数据库适合结构化记录、约束和多表查询，但不是所有数据系统都使用表和 SQL：
 
@@ -189,15 +185,15 @@ SQLAlchemy 2.x 常用 `DeclarativeBase` 建立声明式基类 `Base`，模型类
 
 # MySQL 学习笔记
 
-本文面向初学者，以 MySQL 8.0 为参考版本。关系型数据库通用概念见前面的[数据库通用知识](#数据库通用知识)章节；本部分重点介绍 MySQL 的命令和行为。不同小版本、SQL 模式、权限和存储引擎可能影响行为；使用 `SELECT VERSION();` 查看服务器版本。本文示例**未在 MySQL 实例中实测**，预期结果供学习参考，执行前请在测试环境验证。
+本文面向初学者，以 MySQL 8.0 为参考版本。关系型数据库通用概念见前面的[关系型数据库通用知识](#关系型数据库通用知识)章节；本部分重点介绍 MySQL 的命令和行为。不同小版本、SQL 模式、权限和存储引擎可能影响行为；使用 `SELECT VERSION();` 查看服务器版本。本文示例**未在 MySQL 实例中实测**，预期结果供学习参考，执行前请在测试环境验证。
 
-已参考 Oracle 官方 MySQL 8.0 手册核对 `ALTER TABLE ... MODIFY`、`GROUPING()` 与 `ROLLUP`、DDL 隐式提交、`mysqldump --single-transaction` 和日期时间类型的基本行为。外键具体限制、数值类型版本差异、备份权限和对象导出选项、账户认证配置尚未逐项核实，请对照实际环境和文末资料检查。
+本章按 MySQL 8.0 说明关键行为，并在文末列出对应官方资料。外键支持范围、数值类型属性、备份对象选项和账户的用户名—主机标识均与版本或配置有关，执行前应按目标服务器核对。
 
 除特别标注的独立示意外，下面按章节顺序在全新测试库 `school` 中执行；不要重复执行建表或插入语句。示例中的 SQL 通常以分号结尾，客户端会显示查询结果或受影响行数；具体提示随客户端而异。
 
 ## 1. MySQL 服务端与客户端
 
-数据库系统、关系型表结构和客户端-服务端架构的通用概念见[数据库通用知识](#数据库通用知识)。MySQL 的服务端进程名为 `mysqld`；客户端通过网络连接它发送 SQL，数据由服务端管理并持久化到磁盘。客户端程序本身不保存数据库记录。
+数据库系统、关系型表结构和客户端-服务端架构的通用概念见[关系型数据库通用知识](#关系型数据库通用知识)。MySQL 的服务端进程名为 `mysqld`；客户端通过网络连接它发送 SQL，数据由服务端管理并持久化到磁盘。客户端程序本身不保存数据库记录。
 
 ```mermaid
 flowchart LR
@@ -241,7 +237,7 @@ SHOW TABLES;                                  -- 新库中通常没有表
 
 ### 3.1 MySQL 表结构与列类型
 
-表、行、列和数据类型的通用概念见[数据库通用知识](#数据库通用知识)。下面聚焦 MySQL 8.0 的列类型、取值范围和建表写法；其他数据库的类型名称与范围可能不同。
+表、行、列和数据类型的通用概念见[关系型数据库通用知识](#关系型数据库通用知识)。下面聚焦 MySQL 8.0 的列类型、取值范围和建表写法；其他数据库的类型名称与范围可能不同。
 
 ### 3.2 常用数据类型
 
@@ -319,7 +315,7 @@ SHOW TABLES;                                  -- 新库中通常没有表
 
 ### 3.3 创建第一张表
 
-先创建一张简单的 MySQL 学生表，后面再演示 MySQL 约束与表关系。列类型按上节选择；`NULL` 的通用语义见[数据库通用知识](#数据库通用知识)。
+先创建一张简单的 MySQL 学生表，后面再演示 MySQL 约束与表关系。列类型按上节选择；`NULL` 的通用语义见[关系型数据库通用知识](#关系型数据库通用知识)。
 
 ```sql
 CREATE TABLE students (
@@ -421,7 +417,7 @@ ALTER TABLE students
 
 ## 4. 数据的增删改查
 
-增删改查的概念见[数据库通用知识](#数据库通用知识)。本章沿用前面创建的空 `students` 表，展示 MySQL 8.0 的 SQL 写法和执行结果；按顺序执行练习，每条修改语句后客户端通常显示操作状态和受影响行数。
+增删改查的概念见[关系型数据库通用知识](#关系型数据库通用知识)。本章沿用前面创建的空 `students` 表，展示 MySQL 8.0 的 SQL 写法和执行结果；按顺序执行练习，每条修改语句后客户端通常显示操作状态和受影响行数。
 
 ### 4.1 增：插入数据
 
@@ -590,15 +586,15 @@ SELECT id, name FROM students ORDER BY id ASC LIMIT 1 OFFSET 0;
 
 ### 5.1 添加约束前检查数据
 
-约束的通用作用和主键、唯一键、外键的区别见[数据库通用知识](#数据库通用知识)。修改表结构前应检查现有数据是否符合新规则；已有数据不符合时，ALTER 操作可能失败。
+约束的通用作用和主键、唯一键、外键的区别见[关系型数据库通用知识](#关系型数据库通用知识)。修改表结构前应检查现有数据是否符合新规则；已有数据不符合时，ALTER 操作可能失败。
 
 ### 5.2 非空与默认值：NOT NULL、DEFAULT
 
-`NOT NULL` 和 `DEFAULT` 的通用语义见公共章节。MySQL 的默认值写法与 SQL 模式会影响实际结果；下面的 `CURRENT_TIMESTAMP` 例子展示 MySQL 时间列的默认值。
+`NOT NULL` 和 `DEFAULT` 的通用语义见[关系型数据库通用知识](#关系型数据库通用知识)。MySQL 的默认值写法与 SQL 模式会影响实际结果；下面的 `CURRENT_TIMESTAMP` 例子展示 MySQL 时间列的默认值。
 
 ### 5.3 唯一标识：主键、唯一键和自增
 
-主键与唯一约束的通用语义见公共章节。MySQL 的具体行为包括：
+主键与唯一约束的通用语义见[关系型数据库通用知识](#关系型数据库通用知识)。MySQL 的具体行为包括：
 
 - MySQL 唯一索引允许多个 `NULL`；这与不允许为空的主键不同。
 - `AUTO_INCREMENT` 生成整数编号，通常用于主键；编号不保证连续，也不代表业务时间顺序。
@@ -628,11 +624,11 @@ ALTER TABLE students MODIFY COLUMN id INT UNSIGNED NOT NULL AUTO_INCREMENT,
 
 ### 6.1 聚合函数：COUNT、SUM、AVG、MIN、MAX
 
-聚合函数和 `COUNT(*)`、`COUNT(column)` 的区别见[数据库通用知识](#数据库通用知识)。下面的查询示例展示 MySQL 中这些函数的用法。
+聚合函数和 `COUNT(*)`、`COUNT(column)` 的区别见[关系型数据库通用知识](#关系型数据库通用知识)。下面的查询示例展示 MySQL 中这些函数的用法。
 
-### 6.2 分组：GROUP BY
+### 6.2 分组及筛选：GROUP BY、HAVING
 
-`GROUP BY` 和 `HAVING` 的分组阶段见公共章节。下面展示 MySQL 的写法；`ONLY_FULL_GROUP_BY` 等 SQL 模式会影响非聚合列的合法性。
+`GROUP BY` 和 `HAVING` 的分组阶段见[关系型数据库通用知识](#关系型数据库通用知识)。下面展示 MySQL 的写法；`ONLY_FULL_GROUP_BY` 等 SQL 模式会影响非聚合列的合法性。
 
 ```sql
 SELECT class_id, COUNT(*) AS student_count, AVG(score) AS avg_score
@@ -643,13 +639,9 @@ HAVING COUNT(*) >= 2        -- 分组后过滤汇总结果
 ORDER BY avg_score DESC;
 ```
 
-输入是当前学生记录；结果一行：班级 1、人数 2、平均成绩 90.500000（显示精度可能不同）。`WHERE` 与 `HAVING` 的通用阶段区别见前面的公共章节；MySQL 的 `ONLY_FULL_GROUP_BY` 等模式还会检查非聚合列是否符合分组规则。
+输入是当前学生记录；结果一行：班级 1、人数 2、平均成绩 90.500000（显示精度可能不同）。MySQL 的 `ONLY_FULL_GROUP_BY` 模式还会检查非聚合列是否符合分组规则。
 
-### 6.3 筛选分组：HAVING
-
-`HAVING` 与 `WHERE` 的通用区别见公共章节；上面的 MySQL 示例保留人数至少为 2 的班级。
-
-### 6.4 小计和总计：WITH ROLLUP
+### 6.3 小计和总计：WITH ROLLUP
 
 `WITH ROLLUP` 添加小计和总计，`GROUPING()` 区分汇总产生的 `NULL` 和数据本身的 `NULL`：
 
@@ -668,7 +660,7 @@ GROUP BY class_id, age WITH ROLLUP;
 
 ### 7.1 一对一、一对多和多对多
 
-关系基数和外键的通用设计见[数据库通用知识](#数据库通用知识)。下面的章节用 MySQL 建立外键并演示连接查询。
+关系基数和外键的通用设计见[关系型数据库通用知识](#关系型数据库通用知识)。下面的章节用 MySQL 建立外键并演示连接查询。
 
 ### 7.2 外键：建立并约束表之间的关系
 
@@ -686,11 +678,11 @@ ALTER TABLE students ADD CONSTRAINT fk_student_class
 SHOW CREATE TABLE students;
 ```
 
-外键检查非空 `class_id` 是否引用班级；父键更新时 `CASCADE` 级联更新，删除班级时 `SET NULL` 解除关联，所以子列必须允许 `NULL`。`RESTRICT` 可阻止相应操作；类型、索引和引擎的具体要求需按版本核实。查看约束后可用 `ALTER TABLE students DROP FOREIGN KEY fk_student_class;` 删除；要继续本文应重新执行上面的 `ADD CONSTRAINT`。这些删除和重建语句仅供练习。
+外键检查非空 `class_id` 是否引用班级；父键更新时 `CASCADE` 级联更新，删除班级时 `SET NULL` 解除关联，所以子列必须允许 `NULL`。`RESTRICT` 可阻止相应操作。MySQL 8.0 的 InnoDB 和 NDB 支持外键；引用列类型需兼容，子列需有索引，缺少时 MySQL 会创建索引。查看约束后可用 `ALTER TABLE students DROP FOREIGN KEY fk_student_class;` 删除；要继续本文应重新执行上面的 `ADD CONSTRAINT`。这些删除和重建语句仅供练习。
 
 ### 7.3 内连接与外连接
 
-连接查询的通用概念见[数据库通用知识](#数据库通用知识)。以下示例展示 MySQL 的 JOIN 写法和常见结果差异。
+连接查询的通用概念见[关系型数据库通用知识](#关系型数据库通用知识)。以下示例展示 MySQL 的 JOIN 写法和常见结果差异。
 
 ```sql
 -- 内连接只返回匹配的学生和班级。
@@ -706,7 +698,7 @@ FROM classes AS c LEFT JOIN students AS s ON s.class_id = c.id;
 
 ### 7.4 子查询与 EXISTS
 
-子查询和 `EXISTS` 的通用概念见[数据库通用知识](#数据库通用知识)。以下示例展示 MySQL 中的常见用法。
+子查询和 `EXISTS` 的通用概念见[关系型数据库通用知识](#关系型数据库通用知识)。以下示例展示 MySQL 中的常见用法。
 
 ```sql
 SELECT name FROM students
@@ -725,7 +717,7 @@ FROM (SELECT class_id, AVG(score) AS avg_score
 
 ### 7.5 联合查询：UNION
 
-`UNION` 的通用用途见[数据库通用知识](#数据库通用知识)。下面展示 MySQL 中 `UNION ALL` 的写法。
+`UNION` 的通用用途见[关系型数据库通用知识](#关系型数据库通用知识)。下面展示 MySQL 中 `UNION ALL` 的写法。
 
 ```sql
 SELECT name FROM classes WHERE id = 1
@@ -744,7 +736,7 @@ SELECT name FROM classes WHERE id = 2;
 
 ### 8.2 MySQL 中的事务
 
-事务和 ACID 的通用概念见[数据库通用知识](#数据库通用知识)。以下是独立的转账流程示意，`accounts` 未在本文创建，不能直接接着运行；实际事务支持还要求表使用支持事务的存储引擎。
+事务和 ACID 的通用概念见[关系型数据库通用知识](#关系型数据库通用知识)。以下是独立的转账流程示意，`accounts` 未在本文创建，不能直接接着运行；实际事务支持还要求表使用支持事务的存储引擎。
 
 ```sql
 START TRANSACTION;
@@ -758,11 +750,7 @@ COMMIT;
 
 ### 8.3 提交、回滚与保存点
 
-事务开始、提交、回滚和保存点的通用语义见公共章节。MySQL 使用 `START TRANSACTION`、`COMMIT`、`ROLLBACK`、`SAVEPOINT point_name` 和 `ROLLBACK TO SAVEPOINT point_name`。自动提交下普通单条语句通常各自提交；部分 DDL 会隐式提交，影响回滚范围。表还必须使用支持事务的存储引擎，不能假设所有操作都可撤销。
-
-### 8.4 事务的 ACID 特性
-
-ACID 的四个目标及其限制见[数据库通用知识](#数据库通用知识)。在 MySQL 中，实际隔离行为、持久性保障和可回滚操作还受存储引擎、服务器配置及具体语句影响。
+事务开始、提交、回滚和保存点的通用语义见[关系型数据库通用知识](#关系型数据库通用知识)。MySQL 使用 `START TRANSACTION`、`COMMIT`、`ROLLBACK`、`SAVEPOINT point_name` 和 `ROLLBACK TO SAVEPOINT point_name`。自动提交下普通单条语句通常各自提交；部分 DDL 会隐式提交，影响回滚范围。表还必须使用支持事务的存储引擎，不能假设所有操作都可撤销。MySQL 中的隔离行为、持久性保障和可回滚操作还受存储引擎、服务器配置及具体语句影响。
 
 ## 9. 数据库对象与编程
 
@@ -871,7 +859,7 @@ mysqldump -u backup_user -p --single-transaction school > school.sql
 mysql -u restore_user -p school < school.sql
 ```
 
-第一条将库导出到本地文件，第二条将文件输入已存在的目标库。`--single-transaction` 适用于事务表一致性快照，不保证非事务表一致；备份时避免并发执行影响相关表结构的 DDL。触发器、过程、事件等是否导出取决于选项和版本，应检查备份内容并定期在隔离环境演练恢复。
+第一条将库导出到本地文件，第二条将文件输入已存在的目标库。`--single-transaction` 为事务表提供一致性快照，不保证非事务表一致；备份时避免并发执行影响相关表结构的 DDL。触发器默认随表导出；存储过程、函数和事件需分别使用 `--routines`、`--events`。相关对象还要求相应权限；应检查备份内容并定期在隔离环境演练恢复。
 
 ### 10.3 表复制和数据导入导出
 
@@ -881,27 +869,27 @@ mysql -u restore_user -p school < school.sql
 
 - [MySQL 8.0 参考手册](https://dev.mysql.com/doc/refman/8.0/en/)
 - [数据类型](https://dev.mysql.com/doc/refman/8.0/en/data-types.html)、[字符集与排序规则](https://dev.mysql.com/doc/refman/8.0/en/charset.html)
-- [修改表结构](https://dev.mysql.com/doc/refman/8.0/en/alter-table.html)、[分组汇总](https://dev.mysql.com/doc/refman/8.0/en/group-by-modifiers.html)、[外键约束](https://dev.mysql.com/doc/refman/8.0/en/create-table-foreign-keys.html)
-- [事务语句](https://dev.mysql.com/doc/refman/8.0/en/commit.html)、[隐式提交](https://dev.mysql.com/doc/refman/8.0/en/implicit-commit.html)
+- [修改表结构](https://dev.mysql.com/doc/refman/8.0/en/alter-table.html)、[分组汇总](https://dev.mysql.com/doc/refman/8.0/en/group-by-modifiers.html)
+- [事务语句](https://dev.mysql.com/doc/refman/8.0/en/commit.html)、[隐式提交](https://dev.mysql.com/doc/refman/8.0/en/implicit-commit.html)、[外键约束](https://dev.mysql.com/doc/refman/8.0/en/constraint-foreign-key.html)
 - [视图](https://dev.mysql.com/doc/refman/8.0/en/views.html)、[触发器](https://dev.mysql.com/doc/refman/8.0/en/triggers.html)、[存储程序](https://dev.mysql.com/doc/refman/8.0/en/stored-programs-defining.html)
-- [mysqldump](https://dev.mysql.com/doc/refman/8.0/en/mysqldump.html)、[账户管理](https://dev.mysql.com/doc/refman/8.0/en/account-management-sql.html)
+- [mysqldump 与存储程序导出](https://dev.mysql.com/doc/refman/8.0/en/mysqldump-stored-programs.html)、[账户名与主机](https://dev.mysql.com/doc/refman/8.0/en/account-names.html)、[数值类型属性](https://dev.mysql.com/doc/refman/8.0/en/numeric-type-syntax.html)、[账户管理](https://dev.mysql.com/doc/refman/8.0/en/account-management-sql.html)
 - 原文已核对的 Oracle 官方手册：[ALTER TABLE](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/alter-table.html)、[分组汇总](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/group-by-modifiers.html)、[隐式提交](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/implicit-commit.html)、[mysqldump](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/mysqldump.html)、[日期时间类型](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/datetime.html)。
 
 ---
 
 # PostgreSQL 学习笔记
 
-> 本章先用 `psql` 连接 PostgreSQL，并通过一个简单练习表学习 SQL；随后再学习 Python 应用连接、ORM 模型、表关系、事务与索引、JSONB 和迁移，最后把这些知识用于匿名聊天持久化。前半部分先建立通用数据库经验，项目代码作为综合练习出现。关系型数据库通用概念见前面的[数据库通用知识](#数据库通用知识)；产品行为以 PostgreSQL 17 为参考，应用示例使用 SQLAlchemy 2.x、asyncpg 和 Alembic。
+> 本章先用 `psql` 练习 PostgreSQL 的 SQL，再学习 Python 应用连接、ORM 模型、表关系、事务与索引、JSONB 和迁移，最后用匿名聊天项目串联这些知识。关系型数据库通用概念见前面的[关系型数据库通用知识](#关系型数据库通用知识)；产品行为以 PostgreSQL 17 为参考，应用示例使用 SQLAlchemy 2.x、asyncpg 和 Alembic。
 
-### 学习路线
+## 学习路线
 
 | 阶段 | 章节 | 学习结果 |
 | --- | --- | --- |
 | 直接操作数据库 | PG-1 | 用 `psql` 建表、增删改查，并通过外键和 JOIN 组合数据 |
 | 接入 Python 应用 | PG-2、PG-3 | 认识驱动、连接池和 Session，再把模型属性映射到表列 |
 | 加深数据库设计 | PG-4、PG-5、PG-6 | 处理外键与 ORM 关系，学习事务、索引和 JSONB |
-| 管理和使用数据 | PG-7、PG-8、PG-9 | 创建迁移、执行异步读写，并安全识别匿名用户 |
-| 综合实现 | PG-10 | 追踪一次请求如何变成持久化记录 |
+| 管理表结构 | PG-7 | 用 Alembic 创建、检查和执行迁移 |
+| 应用项目实践 | PG-8、PG-9、PG-10 | 异步读写、凭证安全存储，并追踪请求到数据库记录的过程 |
 
 ---
 
@@ -1081,7 +1069,7 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 ### 概念
 
-`User` 模型类、Python 对象与数据库列之间的对应关系见前面的[数据库通用知识](#数据库通用知识)。下面用本项目说明 SQLAlchemy 2.x 如何通过 `DeclarativeBase`、`Mapped` 和 `mapped_column` 把 Python 模型映射到 PostgreSQL 表。
+`User` 模型类、Python 对象与数据库列之间的对应关系见前面的[关系型数据库通用知识](#关系型数据库通用知识)。下面用本项目说明 SQLAlchemy 2.x 如何通过 `DeclarativeBase`、`Mapped` 和 `mapped_column` 把 Python 模型映射到 PostgreSQL 表。
 
 ### 声明式基类 Base
 
@@ -1092,11 +1080,11 @@ class Base(DeclarativeBase):
     pass  # 为本项目 ORM 模型提供统一的声明式基类
 ```
 
-本项目的 `User`、`Conversation` 和 `Message` 等模型都继承此类。具体模型代码见下文；`Base.metadata` 与 Alembic 的关系见前面的公共章节。
+本项目的 `User`、`Conversation` 和 `Message` 等模型都继承此类。具体模型代码见下文；`Base.metadata` 与 Alembic 的关系见[关系型数据库通用知识](#关系型数据库通用知识)。
 
 ### 字段类型对照
 
-数据类型选型的通用原则见[数据库通用知识](#数据库通用知识)。下表展示 SQLAlchemy 2.x 类型在本项目 PostgreSQL 模型中的对应关系。
+数据类型选型的通用原则见[关系型数据库通用知识](#关系型数据库通用知识)。下表展示 SQLAlchemy 2.x 类型在本项目 PostgreSQL 模型中的对应关系。
 
 | Python 类型注解 | SQLAlchemy 列类型 | PostgreSQL 列类型 | 项目用途示例 |
 |:--|:--|:--|:--|
@@ -1154,7 +1142,7 @@ class User(Base):
 
 ### 概念
 
-外键的通用概念见[数据库通用知识](#数据库通用知识)。本项目通过 `conversations.user_id` 和 `messages.conversation_id` 指向父表记录：
+外键的通用概念见[关系型数据库通用知识](#关系型数据库通用知识)。本项目通过 `conversations.user_id` 和 `messages.conversation_id` 指向父表记录：
 
 ```text
 conversations.user_id → users.id
@@ -1175,14 +1163,14 @@ messages.conversation_id → conversations.id
 
 ### 级联删除
 
-级联处理的通用概念见[数据库通用知识](#数据库通用知识)。本项目希望删除用户时一并删除其会话和消息；数据库通过 `ondelete="CASCADE"` 实现这一规则，SQLAlchemy ORM 另有自己的级联配置：
+级联处理的通用概念见[关系型数据库通用知识](#关系型数据库通用知识)。本项目希望删除用户时一并删除其会话和消息；数据库通过 `ondelete="CASCADE"` 实现这一规则，SQLAlchemy ORM 另有自己的级联配置：
 
 ```text
 删除 user → 自动删除该 user 的所有 conversations
 删除 conversation → 自动删除该 conversation 的所有 messages
 ```
 
-级联删除在数据库层面执行（由 PostgreSQL 负责），不需要 Python 代码逐条删，效率很高。
+级联删除由 PostgreSQL 按外键规则执行，应用不必逐条发送子记录删除语句。实际开销仍取决于子表规模、引用列索引和执行计划；PostgreSQL 不会自动为外键引用列创建索引。
 
 ### 代码摘录：`src/db/models/conversation.py` 与 `message.py`
 
@@ -1262,7 +1250,7 @@ SELECT id, name, score FROM students WHERE id = 1;
 
 ### 再看索引：用额外结构换取查找速度
 
-索引的通用作用和存储、写入开销见[数据库通用知识](#数据库通用知识)。PostgreSQL 是否使用某个索引由查询计划器根据统计信息、查询条件和成本估算决定；后文用 `EXPLAIN` 查看具体计划。
+索引的通用作用和存储、写入开销见[关系型数据库通用知识](#关系型数据库通用知识)。PostgreSQL 是否使用某个索引由查询计划器根据统计信息、查询条件和成本估算决定；后文用 `EXPLAIN` 查看具体计划。
 
 ### 本项目用到的索引
 
@@ -1317,11 +1305,12 @@ PostgreSQL 有两种 JSON 类型：
 | | `json` | `jsonb` |
 |---|---|---|
 | 存储方式 | 原始文本，原样保存 | 二进制格式，解析后保存 |
-| 查询 | 每次查询都要重新解析，不能建索引 | 可建 GIN 索引，支持 `@>`、`->` 等高效查询 |
-| 写入 | 更快（不解析） | 稍慢（需要解析） |
+| 查询与索引 | 使用时需解析文本；可针对表达式建索引 | 可建立 GIN 等索引支持特定 JSON 查询；支持 `@>`、`->` 等操作 |
+| 写入与处理 | 输入时验证并保留原文本；后续处理仍需解析 | 输入时需转换；查询时通常无需重复解析 |
 | 键顺序和空格 | 保留原始格式 | 不保留 |
 
-**项目中用 `JSON`（SQLAlchemy 类型）映射到 PostgreSQL 的 `JSONB`**，因为：
+两种类型在写入、处理和索引上的成本不同，不能脱离具体查询负载简单判断哪种总是更快。项目通过 SQLAlchemy 类型变体，让 `JSON_TYPE` 在 PostgreSQL 上使用 `JSONB`，因为：
+
 - 写入频率低（每次对话只存一次来源），查询频率高。
 - 需要存的结构是 `{"items": ["source1.pdf", "source2.pdf"]}`，键和顺序不重要。
 
@@ -1330,8 +1319,10 @@ PostgreSQL 有两种 JSON 类型：
 每条助手消息可能引用多个 PDF 来源。如果用关系型方式，需要额外建一张"消息-来源"关联表。用 JSONB 可以简单地把来源列表存为一个字段：
 
 ```python
+from db.types import JSON_TYPE
+
 # 模型定义
-sources: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+sources: Mapped[dict | None] = mapped_column(JSON_TYPE, nullable=True)
 
 # 写入（Python dict 自动序列化为 JSONB）
 message.sources = {"items": ["chatgpt.pdf", "agents.pdf"]}
@@ -1459,7 +1450,7 @@ uv run alembic upgrade head --sql
 ```
 
 - `uv run`：在项目管理的 Python 环境中运行 Alembic，避免误用其他环境的命令。
-- `revision --autogenerate -m "..."`：比较 ORM metadata 与数据库结构，生成候选迁移；`-m` 提供便于识别的说明。它不会自动把迁移应用到数据库，生成后要检查新增、删除和类型变化。
+- `revision --autogenerate -m "..."`：比较 ORM metadata 与数据库结构，生成候选迁移；`-m` 提供便于识别的说明。它不会自动把迁移应用到数据库。自动生成不能可靠判断字段重命名，可能生成删除旧字段并新增字段的候选操作；必须检查并修订脚本，尤其核对删除、类型变化和数据保留。
 - `upgrade head`：按依赖顺序应用尚未执行的迁移，直到最新版本。
 - `downgrade -1`：向前一个迁移版本回退；若迁移会删除列或表，回退可能丢失数据，先检查迁移内容并确认目标环境。
 - `history` 查看迁移脚本链；`current` 查看当前数据库已应用到哪个版本。
@@ -1467,9 +1458,11 @@ uv run alembic upgrade head --sql
 
 ---
 
-## PG-8. 异步读写数据
+## 应用项目实践
 
-### 概念
+### PG-8. 异步读写数据
+
+#### 概念
 
 有了引擎和模型之后，实际的增删改查通过 `AsyncSession` 完成。核心流程：
 
@@ -1479,7 +1472,7 @@ uv run alembic upgrade head --sql
 4. `.scalars().all()` 或 `.scalar_one_or_none()` 取回结果
 5. 修改对象属性后 `await session.commit()` 持久化
 
-### 查询
+#### 查询
 
 本节的代码片段假设调用方已通过 `get_db()` 获得 `session`，并已准备好 `token_hash` 和 `conversation_id` 等请求值；它们展示关键语句，不包含完整路由。
 
@@ -1516,7 +1509,7 @@ messages = result.scalars().all()  # list[Message]
 > - `scalar_one_or_none()`：期望最多一行，返回单个对象或 `None`。如果多于一行则抛异常。
 > - `scalars().all()`：返回所有行的列表，可以为空列表。
 
-### 插入
+#### 插入
 
 ```python
 from db.models import User
@@ -1530,7 +1523,7 @@ await session.commit()
 print(new_user.id)  # 本模型的 UUID 默认值在 INSERT 时生成
 ```
 
-### 更新
+#### 更新
 
 ```python
 from datetime import datetime, timezone
@@ -1543,7 +1536,7 @@ user.last_seen_at = datetime.now(timezone.utc)  # SQLAlchemy 跟踪属性变化
 await session.commit()  # 提交后写入 UPDATE
 ```
 
-### 同步代码放进异步：`asyncio.to_thread`
+#### 同步代码放进异步：`asyncio.to_thread`
 
 本项目里 PDF 问答链（`service.chat()`）是同步的。在异步路由里调用同步函数时会阻塞事件循环。解决方案：
 
@@ -1559,9 +1552,9 @@ result = await asyncio.to_thread(
 
 > **`asyncio.to_thread` 做了两件事**：(1) 在主线程之外的线程运行同步函数；(2) 用 `await` 等待它完成，同时让出控制权给事件循环处理其他请求。
 
-### 异常与回滚
+#### 异常与回滚
 
-事务提交和回滚的通用概念见[数据库通用知识](#数据库通用知识)。下面展示 SQLAlchemy `AsyncSession` 的异常处理写法。
+事务提交和回滚的通用概念见[关系型数据库通用知识](#关系型数据库通用知识)。下面展示 SQLAlchemy `AsyncSession` 的异常处理写法。
 
 ```python
 try:
@@ -1582,16 +1575,16 @@ async with session.begin():
 
 ---
 
-## PG-9. 安全存储：凭证哈希
+### PG-9. 安全存储：凭证哈希
 
-### 概念
+#### 概念
 
-匿名访客的识别方式是 Cookie。但 Cookie 本身不能直接存到数据库——如果数据库泄露，攻击者可以拿 Cookie 冒充任意用户。因此：
+浏览器 Cookie 中的高熵随机凭证可用于识别匿名用户。若数据库直接保存原始凭证，数据库泄露后攻击者可能重放凭证；因此数据库只保存其哈希：
 
 1. **Cookie 里存的是原始凭证**（高熵随机字符串，如 `secrets.token_hex(32)`——64 位十六进制）。
 2. **数据库只存凭证的 SHA-256 哈希**。哈希是单向的：从 `abc` 算出哈希很容易，从哈希反推 `abc` 在计算上不可行。
 
-### 流程
+#### 流程
 
 ```text
 用户请求                        Cookie: anon_id=a1b2c3...
@@ -1609,7 +1602,7 @@ SELECT ... WHERE anonymous_token_hash = "d4e5f6..."
 找到或创建 User 对象 → 续期 Cookie → 返回 User
 ```
 
-### 代码摘录：`src/core/auth.py`
+#### 代码摘录：`src/core/auth.py`
 
 下面摘出凭证生成、哈希和查找流程；请求、响应与数据库 Session 由路由依赖注入，示例中省略了相关导入和路由外壳。
 
@@ -1649,21 +1642,21 @@ user = await session.execute(
 )
 ```
 
-`SameSite=Lax` 会限制大部分跨站请求携带 Cookie，但部分顶层安全导航仍可能发送；它不能单独替代 CSRF 防护。浏览器行为细节见 [MDN Set-Cookie 文档](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)。
+实际请求处理还要先判断 Cookie 是否存在，再计算哈希；缺少凭证时不能直接调用只接受字符串的 `_hash_token()`。`secure=True` 要求通过 HTTPS 发送 Cookie。`SameSite=Lax` 会限制大部分跨站请求携带 Cookie，但部分顶层安全导航仍可能发送；它不能单独替代 CSRF 防护。浏览器行为细节见 [MDN Set-Cookie 文档](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)。
 
 > **为什么用 `secrets` 而不是 `random`？**`random` 模块用于模拟和游戏，其随机性可以被预测。`secrets` 模块专为密码学场景设计，生成的随机数不可预测，适合做安全凭证。
 
 ---
 
-## PG-10. 综合实现：从一次请求到数据库记录
+### PG-10. 综合实现：从一次请求到数据库记录
 
 前面先用练习表学习了 PostgreSQL，再逐步接触应用连接、ORM、关系、索引、JSONB 和迁移。本节把这些概念放回匿名聊天场景，帮助读者从请求一路追踪到数据库记录。
 
-### 为什么聊天历史需要数据库
+#### 为什么聊天历史需要数据库
 
 如果聊天记录只保存在 Python 进程内存中，服务重启后数据会丢失；多个服务进程也不会自动共享各自的内存。把记录提交到 PostgreSQL 后，后续请求可以重新查询，多个应用实例也能访问同一份数据。
 
-### 三张表如何连接
+#### 三张表如何连接
 
 ```text
 users（用户） 1 ── 多 conversations（会话） 1 ── 多 messages（消息）
@@ -1673,7 +1666,7 @@ users（用户） 1 ── 多 conversations（会话） 1 ── 多 messages�
 - `conversations` 保存会话；`user_id` 外键指向所属用户。
 - `messages` 保存消息；`conversation_id` 外键指向所属会话，`sequence` 表示会话内顺序，`sources` 可保存附带的 JSONB 数据。
 
-### 一次请求如何变成持久化记录
+#### 一次请求如何变成持久化记录
 
 1. 浏览器发送 Cookie 中的原始匿名凭证；应用计算哈希，再按 `users.anonymous_token_hash` 查找用户（PG-9）。
 2. 如果用户不存在，应用构造 `User` ORM 对象；找到用户后，也可以更新 `last_seen_at`。
@@ -1703,6 +1696,8 @@ users（用户） 1 ── 多 conversations（会话） 1 ── 多 messages�
 ## PG-参考资料
 
 - [PostgreSQL 17 官方文档](https://www.postgresql.org/docs/17/index.html)、[psql 交互式终端与命令选项](https://www.postgresql.org/docs/17/app-psql.html)、[CREATE DATABASE](https://www.postgresql.org/docs/17/sql-createdatabase.html)
+- [约束与外键](https://www.postgresql.org/docs/17/ddl-constraints.html)、[JSON 类型与索引](https://www.postgresql.org/docs/17/datatype-json.html)、[事务隔离](https://www.postgresql.org/docs/17/transaction-iso.html)
 - [SQLAlchemy 2.0 ORM 文档](https://docs.sqlalchemy.org/en/20/orm/)
-- [Alembic 教程与命令](https://alembic.sqlalchemy.org/en/latest/tutorial.html)、[自动生成迁移](https://alembic.sqlalchemy.org/en/latest/autogenerate.html)
+- [SQLAlchemy asyncio 扩展](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html)、[Session 基础](https://docs.sqlalchemy.org/en/20/orm/session_basics.html)、[Declarative 映射](https://docs.sqlalchemy.org/en/20/orm/declarative_styles.html)、[JSON 类型](https://docs.sqlalchemy.org/en/20/core/type_basics.html#sqlalchemy.types.JSON)
+- [Alembic 教程与命令](https://alembic.sqlalchemy.org/en/latest/tutorial.html)、[自动生成迁移及其识别边界](https://alembic.sqlalchemy.org/en/latest/autogenerate.html)
 - [asyncpg 驱动文档](https://magicstack.github.io/asyncpg/current/)
