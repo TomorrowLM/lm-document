@@ -1431,30 +1431,31 @@ def downgrade() -> None:
 
 ### 常用命令
 
+项目使用 `uv` 管理 Python 环境时，运行 Alembic 命令时加上 `uv run`。下表按用途列出常见命令及其影响：
+
+| 命令 | 作用 | 运行效果 |
+| --- | --- | --- |
+| `uv run alembic init migrations` | 首次为项目初始化迁移环境 | 创建迁移目录和配置文件，不修改数据库 |
+| `uv run alembic revision -m "描述"` | 创建空迁移脚本，供手动编写变更 | 创建脚本文件，不修改数据库 |
+| `uv run alembic revision --autogenerate -m "描述"` | 比较已加载的 SQLAlchemy metadata 与目标数据库结构，生成候选脚本 | 创建脚本文件，不执行迁移 |
+| `uv run alembic upgrade head` | 应用迁移，升级到最新版本 | 执行迁移并修改数据库结构或数据 |
+| `uv run alembic downgrade -1` | 回退一个迁移版本 | 执行回退脚本；可能删除或改变数据 |
+| `uv run alembic current` | 查看目标数据库当前迁移版本 | 只读状态 |
+| `uv run alembic history` | 查看迁移版本链 | 只读脚本历史 |
+| `uv run alembic heads` | 查看迁移脚本的当前头版本 | 只读脚本状态 |
+| `uv run alembic show <revision>` | 查看指定迁移版本的说明和依赖 | 只读脚本内容 |
+| `uv run alembic check` | 检查模型与数据库比较后是否有待生成的迁移操作 | 不创建脚本、不应用迁移；需 Alembic 1.9 或更高版本 |
+| `uv run alembic stamp head` | 将版本表标记为最新迁移版本 | 只改 Alembic 版本记录，不执行迁移脚本 |
+| `uv run alembic upgrade head --sql` | 输出升级 SQL，供离线审查或交给 DBA 执行 | 只输出 SQL，不连接数据库执行；环境需支持离线模式 |
+
+常见开发流程是先生成候选脚本，检查并修订后，再应用到数据库：
+
 ```bash
-# 生成迁移（比较模型和数据库的差异）
-uv run alembic revision --autogenerate -m "描述这次变更"
-
-# 升级到最新版本
+uv run alembic revision --autogenerate -m "add user phone"
 uv run alembic upgrade head
-
-# 回退一个版本
-uv run alembic downgrade -1
-
-# 查看迁移脚本历史和当前数据库版本
-uv run alembic history
-uv run alembic current
-
-# 仅输出 SQL，不直接执行（环境需支持离线生成）
-uv run alembic upgrade head --sql
 ```
 
-- `uv run`：在项目管理的 Python 环境中运行 Alembic，避免误用其他环境的命令。
-- `revision --autogenerate -m "..."`：比较 ORM metadata 与数据库结构，生成候选迁移；`-m` 提供便于识别的说明。它不会自动把迁移应用到数据库。自动生成不能可靠判断字段重命名，可能生成删除旧字段并新增字段的候选操作；必须检查并修订脚本，尤其核对删除、类型变化和数据保留。
-- `upgrade head`：按依赖顺序应用尚未执行的迁移，直到最新版本。
-- `downgrade -1`：向前一个迁移版本回退；若迁移会删除列或表，回退可能丢失数据，先检查迁移内容并确认目标环境。
-- `history` 查看迁移脚本链；`current` 查看当前数据库已应用到哪个版本。
-- `upgrade head --sql` 在迁移环境支持离线模式时输出待执行 SQL，便于审查；它不等于已经执行迁移。
+`--autogenerate` 不能可靠判断字段重命名，可能生成删除旧字段并新增字段的候选操作。执行 `upgrade` 前应检查迁移脚本，尤其核对删除、类型变化和数据保留。`stamp head` 只适用于数据库结构已由其他方式更新、需要同步 Alembic 版本记录的情况；若实际结构与迁移历史不一致，标记会造成状态误报。
 
 ---
 

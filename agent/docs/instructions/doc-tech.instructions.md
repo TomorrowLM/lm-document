@@ -1,6 +1,9 @@
 ---
+name: doc-tech
 description: "代码或文档改动前的需求确认，以及技术文档编写规范"
 applyTo: "**/*"
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # 代码或文档改动前置逻辑
