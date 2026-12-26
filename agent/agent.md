@@ -1513,7 +1513,7 @@ async def task_b():
 
 1. **等待一段时间时**，用 `await asyncio.sleep(...)`，不要用 `time.sleep(...)`。前者挂起当前 Task，让事件循环继续运行其他任务；后者会停住整个事件循环线程。
 2. **等待网络或文件操作时**，优先使用库提供的异步 I/O 接口。操作未完成时，当前 Task 可以暂停，事件循环可继续调度其他任务。
-3. **只能使用同步阻塞接口时**，用 `asyncio.to_thread()` 把函数交给线程执行，避免它占住事件循环线程；详情见后文“多线程与同步”。
+3. **只能使用同步阻塞接口时**，用 `asyncio.to_thread()` 把函数交给线程执行，避免它占住事件循环线程；详情见[多线程与同步](#多线程与同步)。
 
 ### 5. 异步迭代
 
@@ -1625,47 +1625,354 @@ source.onmessage = (event) => console.log(event.data);
 
 ## 多线程与同步
 
-**线程**是进程中的执行路径。同一进程里的线程可以同时推进，并共享进程内的对象；因此多个线程同时读写同一份可变数据时，结果可能取决于执行顺序。多个线程竞争并修改共享状态造成的问题称为**竞态条件**。
+Web 服务经常同时收到多个请求。要理解这些请求怎样交错执行，以及为什么共享数据偶尔会错，需要先分清并发、线程和异步任务，再看线程池与锁。
 
-异步任务通常由同一个事件循环线程协调；多线程则涉及多个操作系统线程。两者都能让多个工作交错执行，但同步方式不同。Python 3.11 的 CPython 通常受 GIL 限制，不适合用线程加速纯 Python 的 CPU 密集计算；线程更适合处理 I/O 等待。具体实现见[Python 3.11 threading 文档](https://docs.python.org/3.11/library/threading.html)。
+### 1. 先分清并发、并行、进程、线程和协程
 
-### 1. 用 `threading.Lock` 保护共享状态
+#### 并发与并行：多个任务怎样推进
 
-`threading.Lock` 是互斥锁，用来保护一段需要独占访问共享状态的代码；这段代码也称为**临界区**。同一时刻只有一个线程能持有这把锁，其他线程会等待。
+- **并发**：多个任务在同一时间段内推进，执行过程可以交错。例如，一个请求等待数据库时，程序先处理另一个请求。
+- **并行**：多个任务在同一时刻执行。例如，两个进程分别在不同 CPU 核心上计算。
 
-```python
-from threading import Lock
+并发描述任务在一段时间内的进展，并行强调同一时刻；并发可以通过交错执行实现，也可以包含并行，不一定要使用多个 CPU 核心。
 
-counter_lock = Lock()
-counter = 0
+#### 进程、线程与协程：任务在哪里运行
 
+| 概念 | 是什么 | 与内存、调度的关系 | 常见场景 |
+|---|---|---|---|
+| **进程** | 程序的一次运行实例 | 通常有独立的内存空间；不同进程不能直接共享普通变量 | 运行独立服务、隔离工作，或用多进程执行 CPU 密集计算 |
+| **线程** | 进程中的一条执行路径 | 由操作系统调度；同一进程的线程共享内存 | 并发等待同步网络请求或文件操作 |
+| **协程** | 可以在等待时暂停、之后继续的程序单元 | `asyncio` 中由事件循环通过 Task 调度；多个 Task 通常运行在同一线程 | 使用异步客户端同时等待多个 I/O 操作 |
 
-def increment():
-    global counter
-    with counter_lock:
-        # 读取、修改共享值的操作放在同一个临界区里。
-        counter += 1
+它们的关系可以这样理解：一个进程可以包含多个线程；一个线程中可以运行事件循环；事件循环可以调度多个协程任务。
+
+```text
+进程
+├── 线程 A：事件循环
+│   ├── Task 1：等待数据库
+│   └── Task 2：处理另一个请求
+└── 线程 B：执行同步阻塞调用
 ```
 
-- **创建实例参数**
-  - `Lock()`：不需要参数；新锁初始为未锁定状态。
-- **实例调用方法**
-  - `with counter_lock:`：进入代码块时获取锁；离开代码块时自动释放，即使代码块抛出异常也会释放。
-  - `counter_lock.acquire(blocking=True, timeout=-1)`：显式获取锁。默认等待到获取成功，成功时返回 `True`；只有在需要非阻塞或限时等待时才需传入参数。
-  - `counter_lock.release()`：释放已获取的锁；锁未锁定时调用会抛出 `RuntimeError`。通常用 `with` 自动管理，避免忘记释放。
-  - `counter_lock.locked()`：返回锁当前是否已锁定的布尔值；通常用于观察或调试，不应代替获取锁来保护共享状态。
+调用 `async def` 函数会创建协程对象；等待或安排它执行时，遇到尚未完成的 `await`，当前任务可以暂停，事件循环就有机会运行其他已安排的任务。这不会自动创建操作系统线程。线程则可以共享可变对象，因此多个线程读写同一份数据时需要考虑同步。
 
-锁只保护进入临界区的操作；若其他代码绕过同一把锁修改 `counter`，共享状态仍可能发生竞态。临界区应尽量短，避免在线程持锁期间执行慢速 I/O。
+#### GIL 对线程有什么影响
 
-### 2. `Lock` 与 `RLock`
+本节按 Python 3.11 的常规 CPython 说明：**GIL（全局解释器锁）**限制多个线程同时执行 Python 字节码。因此，线程通常不能加速纯 Python 的 CPU 密集计算；多个进程可使用各自的解释器并行计算。
 
-`threading.RLock` 是可重入锁：同一线程持有它时，可以再次获取它；每次获取都要对应一次释放。普通 `Lock` 不允许同一线程在未释放前再次获取。只有当嵌套调用确实会重复获取同一把锁时，才需要 `RLock`；否则使用 `Lock` 更简单。
+对于网络、文件等 I/O 等待，线程仍然有用：一个线程等待外部操作时，其他线程可以继续推进。有原生异步接口时，也可以用协程并发等待；具体如何选择见下一节。
 
-项目代码中也可以看到 `RLock` 用于保护会话历史字典的创建和读取。它和 `Lock` 一样，支持 `with` 管理；主要区别是同一线程能否重复进入。
+### 2. 根据工作类型选择并发方式
 
-### 3. 用锁保护首次初始化
+| 遇到的工作 | 优先考虑 | 原因 |
+|---|---|---|
+| 网络或数据库库提供异步方法 | 直接 `await` | 等待期间事件循环可以处理其他任务 |
+| 异步函数必须调用同步 I/O 接口 | `asyncio.to_thread()` | 将同步调用交给线程池，避免堵住事件循环 |
+| 普通同步程序要并发执行多项 I/O 工作 | `ThreadPoolExecutor` | 复用有限数量的工作线程，并收集每项结果 |
+| 纯 Python CPU 密集工作 | `ProcessPoolExecutor` | 进程有独立解释器，不受同一进程 GIL 的限制 |
+| 多个进程或服务器实例要共享状态 | 数据库、Redis 等共享存储 | `threading.Lock` 只协调当前进程里的线程 |
 
-多个线程同时检查共享变量并创建对象时，如果没有同步，可能都判断对象尚未创建，然后重复构建。下面用双重检查避免重复初始化：
+不要仅因为任务很多就给每个请求创建一个线程。线程也要占内存和调度资源；外部接口变慢时，无上限地创建线程会让服务更不稳定。
+
+### 3. 创建、启动和等待一个线程
+
+`threading.Thread` 适合明确需要管理一个工作线程的场景。下面用等待模拟同步网络调用；`time.sleep()` 会阻塞工作线程，但不会阻止主线程在 `join()` 前继续执行。
+
+```python
+import time
+from threading import Thread
+
+
+def sync_lookup(item_name: str) -> None:
+    print(f"开始查询：{item_name}")
+    time.sleep(0.2)  # 模拟同步 I/O 等待
+    print(f"查询完成：{item_name}")
+
+
+worker = Thread(
+    target=sync_lookup,
+    args=("订单",),
+    name="order-lookup",
+)
+worker.start()
+print("主线程可以先处理其他工作")
+worker.join()
+print("工作线程已结束")
+```
+
+- **`Thread(target=..., args=..., kwargs=..., name=..., daemon=...)`**
+  - **创建实例参数**
+    - `target`：工作线程要调用的同步函数。
+    - `args`：传给 `target` 的位置参数元组；只有一个参数时仍写成 `(value,)`。
+    - `kwargs`：传给 `target` 的关键字参数字典。
+    - `name`：可选线程名称，便于日志和调试。
+    - `daemon`：是否为守护线程。默认值继承当前线程；重要清理或必须完成的工作不要设为守护线程，因为进程退出时守护线程可能被直接结束。
+  - **实例调用方法**
+    - `worker.start()`：启动新线程；每个 `Thread` 对象只能启动一次。直接调用 `worker.run()` 不会创建新线程。
+    - `worker.join(timeout=None)`：等待线程结束；指定 `timeout` 后最多等待这么久。它始终返回 `None`；要判断是否仍在运行，调用 `worker.is_alive()`。
+    - 线程目标函数的返回值不会由 `join()` 返回；目标函数中未处理的异常通常由 `threading.excepthook` 输出，不会通过 `join()` 传给等待者。需要收集结果和异常时，通常用下一节的 `Future`。
+
+### 4. 用线程池并发执行多项同步 I/O
+
+一次要执行很多相似工作时，用 `ThreadPoolExecutor` 管理一组可复用的工作线程，比手动创建大量 `Thread` 更容易限制并发数量。以下示例同时发起三个模拟查询：
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+import time
+
+
+def sync_lookup(item_id: int) -> str:
+    time.sleep(0.2)  # 模拟每次查询都会等待外部服务
+    return f"项目 {item_id} 已查询"
+
+
+with ThreadPoolExecutor(max_workers=3, thread_name_prefix="lookup") as executor:
+    futures = [executor.submit(sync_lookup, item_id) for item_id in (1, 2, 3)]
+    results = [future.result() for future in futures]
+
+print(results)
+```
+
+- **`ThreadPoolExecutor(max_workers=..., thread_name_prefix=...)`**
+  - **创建实例参数**
+    - `max_workers`：线程池中最多同时工作的线程数；需要根据下游服务容量和等待时间选择，不要不加限制地放大。
+    - `thread_name_prefix`：可选线程名前缀，方便查看日志。
+  - **实例调用方法**
+    - `executor.submit(fn, *args, **kwargs)`：安排 `fn(*args, **kwargs)` 在线程池运行，立即返回一个 `Future`，不等待该函数完成。
+    - `executor.map(fn, iterable)`：对输入中的每一项安排一次 `fn` 调用，返回按输入顺序取结果的迭代器；取到某个结果时，如果任务抛出异常，该异常会在迭代处抛出。Python 3.11 中输入会被立即收集，输入非常大时应控制提交量。
+    - `with ThreadPoolExecutor(...) as executor:`：离开代码块时关闭线程池并等待已提交的工作结束。
+- **`Future`**（由 `submit()` 返回）
+  - **实例调用方法**
+    - `future.result(timeout=None)`：等待并取得函数返回值；函数抛出的异常会在这里重新抛出。`timeout` 到期时抛出 `TimeoutError`，但不会强行停止正在运行的线程。
+    - `future.cancel()`：尝试取消尚未开始的任务，成功返回 `True`；已运行的任务无法通过它强制停止。
+
+例如，将示例中的提交和等待替换为 `results = list(executor.map(sync_lookup, (1, 2, 3)))`，就能按输入顺序收集结果。`Future` 表示一次已提交或正在执行的工作。调用 `result()` 是同步等待；不要在异步事件循环线程里直接等待慢任务，可以改用原生异步接口或 `asyncio.to_thread()`。
+
+如果某个外部请求卡住，线程池中的工作线程可能长期被占用。给 HTTP、数据库等客户端配置合理的请求超时，并限制同时提交的工作量。
+
+### 5. 共享数据、竞态条件和 `Lock`
+
+同一进程的线程能访问同一份可变对象。假设多个线程都执行 `counter += 1`，这实际包含读取、计算和写回；线程可能在这些步骤之间交错，形成**竞态条件**。看到一次运行结果正确，或认为 GIL 会替业务操作自动加锁，都不能证明代码安全。
+
+用同一把 `Lock` 包住所有读写共享计数器的代码：
+
+```python
+from threading import Lock, Thread
+
+counter = 0
+counter_lock = Lock()
+
+
+def increment_many() -> None:
+    global counter
+    for _ in range(1000):
+        with counter_lock:
+            counter += 1  # 读取和写回作为一个临界区
+
+
+workers = [Thread(target=increment_many) for _ in range(4)]
+for worker in workers:
+    worker.start()
+for worker in workers:
+    worker.join()
+
+print(counter)  # 4000
+```
+
+- **`Lock()`**
+  - **创建实例参数**：不需要参数；新锁初始为未锁定状态。
+  - **实例调用方法**
+    - `with counter_lock:`：进入代码块时获取锁，离开时自动释放；即使代码块抛出异常也会释放。这是最常用、最不容易漏掉释放操作的写法。
+    - `counter_lock.acquire(blocking=True, timeout=-1)`：显式获取锁。默认等待到获取成功；仅在需要非阻塞或限时等待时才传入参数。
+    - `counter_lock.release()`：释放锁。通常不要手动配对调用，除非使用 `try/finally` 保证释放。
+    - `counter_lock.locked()`：查看锁当前是否锁定，适合观察或调试；不能用“先检查未锁定，再修改数据”代替加锁，因为检查与修改之间仍可能被其他线程插入。
+- 一把锁只保护遵守同一加锁规则的代码。只给部分读写加锁，其他代码仍能造成竞态。
+- 临界区尽量短；不要拿着锁等待网络、文件或模型响应，否则其他线程也会一直等。
+
+### 6. `RLock`、死锁和锁的边界
+
+`RLock` 是可重入锁：同一线程已经持有它时，可以再次获取；普通 `Lock` 不允许同一线程在未释放前再次获取。只有嵌套调用确实会重复获取同一把锁时，才需要 `RLock`。
+
+```python
+from threading import RLock
+
+history_lock = RLock()
+
+
+def update_one_message() -> None:
+    with history_lock:
+        print("更新一条消息")
+
+
+def update_conversation() -> None:
+    with history_lock:
+        # 这里调用的函数也会获取 history_lock；RLock 允许同一线程重入。
+        update_one_message()
+
+
+update_conversation()
+```
+
+- **`RLock()`**
+  - **创建实例参数**：不需要参数。
+  - **实例调用方法**：支持 `with history_lock:`、`acquire()` 和 `release()`。同一线程每获取一次，都必须对应释放一次；优先用 `with` 管理。
+
+**死锁**是线程彼此等待对方持有的锁，导致谁都无法继续。例如线程 A 持有锁 1 等锁 2，而线程 B 持有锁 2 等锁 1。可以这样降低风险：
+
+- 让临界区短小，不在持锁时做慢速 I/O 或等待 `Future.result()`。
+- 需要多把锁时，所有代码按同一顺序获取。
+- `RLock` 只解决同一线程重复获取同一把锁的问题，不能解决线程之间互相等待。
+- 锁只在当前进程中协调线程；多个 Web Worker 进程各自有独立的锁和内存。
+
+### 7. 用 `Queue` 和 `Event` 在线程间协调
+
+共享可变列表要求自己设计加锁规则。生产者线程把工作交给消费者线程时，`queue.Queue` 会替双方处理线程安全的入队和出队，通常更简单。
+
+```python
+from queue import Queue
+from threading import Thread
+
+jobs: Queue[str | None] = Queue()
+
+
+def worker() -> None:
+    while True:
+        job = jobs.get()
+        try:
+            if job is None:  # 用特殊值通知消费者退出
+                return
+            print(f"处理任务：{job}")
+        finally:
+            jobs.task_done()
+
+
+worker_thread = Thread(target=worker, name="job-worker")
+worker_thread.start()
+for job in ("生成缩略图", "发送通知"):
+    jobs.put(job)
+jobs.join()       # 等待已入队的任务都调用 task_done()
+jobs.put(None)    # 送入退出信号
+worker_thread.join()
+```
+
+- **`Queue(maxsize=0)`**
+  - **创建实例参数**：`maxsize` 是队列容量上限；`0` 表示不设上限。设置正数后，队列满时 `put()` 默认会等待消费者取出任务。
+  - **实例调用方法**
+    - `jobs.put(item, block=True, timeout=None)`：放入一项；队列已满时默认等待。
+    - `jobs.get(block=True, timeout=None)`：取出一项；队列为空时默认等待。
+    - `jobs.task_done()`：标记最近一次 `get()` 取出的任务已处理；每次 `get()` 都应对应一次调用，包括示例中的退出信号。
+    - `jobs.join()`：等待所有已入队任务都被标记完成；若消费者忘记调用 `task_done()`，这里会一直等待。
+
+`threading.Event` 适合广播一个简单状态，例如“准备好了”或“请停止”。它是一个可等待的布尔标记，不记录发生了多少次通知。
+
+```python
+from threading import Event, Thread
+
+ready = Event()
+
+
+def wait_until_ready() -> None:
+    print("工作线程等待通知")
+    ready.wait()
+    print("收到通知，开始工作")
+
+
+worker_thread = Thread(target=wait_until_ready)
+worker_thread.start()
+ready.set()
+worker_thread.join()
+```
+
+- **`Event()`**
+  - **创建实例参数**：不需要参数；初始状态为未设置。
+  - **实例调用方法**
+    - `ready.set()`：设置标记；之后调用 `wait()` 的线程会继续运行。
+    - `ready.wait(timeout=None)`：等待标记被设置；可选 `timeout`。标记已设置或等待期间收到设置通知时返回 `True`，超时则返回 `False`。
+    - `ready.is_set()`：读取当前标记状态。
+    - `ready.clear()`：清除标记，让后续等待重新阻塞。
+
+### 8. 在异步代码里安全调用同步函数
+
+异步路由如果直接调用同步网络客户端、同步 RAG 链或其他阻塞函数，会卡住事件循环线程。能用原生异步接口时优先用它；只有同步接口无法替换时，再考虑 `asyncio.to_thread()`。
+
+```python
+import asyncio
+import time
+
+
+def legacy_lookup(query: str) -> str:
+    time.sleep(0.2)  # 模拟同步客户端等待网络响应
+    return f"查询完成：{query}"
+
+
+async def handle_request(query: str) -> str:
+    return await asyncio.to_thread(legacy_lookup, query)
+
+
+async def main() -> None:
+    result = await handle_request("订单状态")
+    print(result)
+
+
+asyncio.run(main())
+```
+
+- **`asyncio.to_thread(func, /, *args, **kwargs)`**
+  - **调用方式**：在协程中写 `await asyncio.to_thread(同步函数, 参数...)`；同步函数及其参数会提交到默认线程池。
+  - **返回值**：返回一个可等待对象；`await` 后得到同步函数的返回值。函数抛出的异常会在等待处重新抛出。
+  - **适用限制**：主要用于 I/O 密集的同步工作；在常规 CPython 中，它不会自动加速纯 Python 的 CPU 密集计算。若库已经提供异步 API，应优先直接 `await` 那个 API。
+
+取消等待 `to_thread()` 的异步任务或等待超时，不会强制终止已经运行的线程函数；函数仍可能继续执行。应在同步客户端上配置自身的超时；需要提前停止时，让工作函数通过共享的 `threading.Event` 等机制配合退出。多个 `to_thread()` 调用可能共用默认线程池，其容量有限，也要控制并发。
+
+`threading.Lock` 和 `asyncio.Lock` 不能互换：
+
+| 锁 | 谁在等待 | 等待时的影响 | 典型用法 |
+|---|---|---|---|
+| `threading.Lock` | 操作系统线程 | 获取不到时阻塞当前线程 | 多个线程共享可变对象 |
+| `asyncio.Lock` | 同一事件循环中的协程任务 | 获取不到时挂起当前 Task，事件循环还能运行其他任务 | 多个协程共享同一资源 |
+
+```python
+import asyncio
+
+
+async def main() -> None:
+    lock = asyncio.Lock()
+    shared_values: list[str] = []
+
+    async def add_value(value: str) -> None:
+        async with lock:
+            shared_values.append(value)
+
+    await asyncio.gather(add_value("A"), add_value("B"))
+    print(shared_values)
+
+
+asyncio.run(main())
+```
+
+- **`asyncio.Lock()`**
+  - **创建实例参数**：不需要参数。
+  - **实例调用方法**
+    - `async with lock:`：等待获取异步锁，离开代码块时释放；适合保护同一事件循环中的共享状态。
+    - `await lock.acquire()` 和 `lock.release()`：手动管理获取和释放时使用；通常优先用 `async with`。
+    - `asyncio.Lock` 不是线程安全的；不要用它协调不同操作系统线程。Python 3.11 中它也没有 `timeout` 参数，需要超时控制时可用 `asyncio.wait_for()` 包住等待操作。
+
+### 9. Web 服务中的常见问题
+
+| 问题 | 可能表现 | 处理方式 |
+|---|---|---|
+| 在 `async def` 路由里直接调用同步模型链 | 一个慢调用期间，其他请求也变慢 | 优先用模型库的异步方法；没有时把同步调用交给 `asyncio.to_thread()` |
+| 多个首请求同时初始化昂贵服务 | PDF 索引或客户端被重复创建 | 用 `threading.Lock` 保护进程内首次初始化；多进程之间仍各自初始化 |
+| 只给部分共享数据加锁 | 偶尔丢数据或结果不一致 | 确认每条读写路径都遵守同一同步规则；复杂共享状态可改用数据库或队列 |
+| 请求等待外部服务时一直持有锁 | 其他线程排队，吞吐量下降 | 缩短临界区；把慢速调用移到锁外 |
+| 把请求中的数据库 Session 传入工作线程 | 事务边界和对象使用时机难以控制 | 让异步数据库读写留在请求协程中，只把普通数据传给同步工作函数 |
+| 线程池工作长期不结束 | 新任务排队，服务响应越来越慢 | 配置下游请求超时，限制并发，记录运行时间和错误 |
+
+典型异步请求流程可以是：**异步读取数据库 → 用 `asyncio.to_thread()` 调用同步模型链 → 异步保存结果**。这样数据库 Session 留在请求的异步流程中，线程只接收已准备好的普通数据。SQLAlchemy 的 `Session` 不应由多个线程并发共享；`AsyncSession` 也不应由多个并发任务共享，各自使用独立的 Session 和事务。
+
+#### 示例：避免多线程重复初始化服务
+
+多个线程同时发现服务尚未创建时，可能各自创建一次。用同一把锁保护检查和创建，进入锁后再次检查：
 
 ```python
 from threading import Lock
@@ -1675,64 +1982,54 @@ _service_lock = Lock()
 
 
 def create_service():
-    # 用一个轻量对象代替实际的服务构建过程。
-    return object()
+    return object()  # 示例中用轻量对象代替昂贵的服务构建
 
 
 def get_service():
     global _service
     if _service is None:
         with _service_lock:
-            # 其他线程可能已在等待期间完成初始化，因此进入锁后再检查。
-            if _service is None:
+            if _service is None:  # 等锁期间其他线程可能已创建
                 _service = create_service()
     return _service
 ```
 
-- 外层 `if` 是快速路径：对象已存在时直接返回，不必每次请求都竞争锁。
-- 多个首次请求同时到来时，只有一个线程先取得锁并创建对象；其他线程在 `with` 处等待。
-- 内层 `if` 是必要的：等待线程进入锁时再次检查，避免重复创建。
-- `with` 离开时自动释放锁，等待线程随后进入并复用已创建的对象。
+外层检查让已初始化的调用直接返回；内层检查防止等待锁的线程重复创建。初始化代码可能耗时，其他首次调用会等待；该模式只保证当前进程内的创建过程，不保证创建出的服务本身支持并发调用。若异步路由直接执行同步初始化，初始化仍会阻塞事件循环；可在应用启动时初始化，或在线程中执行整个同步初始化调用。
 
-这类模式只保证当前进程内的线程同步。多个工作进程各自有独立内存和锁，无法通过该锁共享同一个服务实例。
+进程内锁只协调一个进程里的线程。若部署多个 Uvicorn Worker 或多个服务器实例，涉及跨进程唯一性、配额或任务抢占时，应使用数据库约束、Redis 等共享机制，不能依赖 `threading.Lock`。
 
-### 4. 线程锁与异步锁
+### 10. 快速选择与排查
 
-| 锁 | 保护对象 | 使用方式 | 线程安全范围 |
-|---|---|---|---|
-| `threading.Lock` | 多个操作系统线程共享的数据 | `with lock:` | 用于线程同步；等待获取时会阻塞当前线程 |
-| `threading.RLock` | 同一线程可能嵌套获取的共享状态 | `with lock:` | 用于线程同步，可重入 |
-| `asyncio.Lock` | 同一事件循环中的异步任务共享的数据 | `async with lock:` | 不是线程锁，不能用来协调不同操作系统线程 |
+| 目标 | 选择 |
+|---|---|
+| 并发等待多个原生异步 I/O | `await` 异步 API；必要时用 `asyncio.gather()` |
+| 异步函数里调用一个同步 I/O 接口 | `await asyncio.to_thread(func, ...)` |
+| 同步程序并发处理多个 I/O 工作 | `ThreadPoolExecutor` |
+| 保护进程内线程共享的数据 | `threading.Lock`；只有确实需要同一线程嵌套获取时才用 `RLock` |
+| 在线程间传递多个任务 | `queue.Queue` |
+| 通知线程某个状态已发生 | `threading.Event` |
+| 执行纯 Python CPU 密集任务 | `ProcessPoolExecutor` 或单独的计算服务 |
+| 在多个进程间共享状态 | 数据库、Redis 等进程外存储 |
 
-不要在异步处理函数里等待一个可能被其他线程持有的 `threading.Lock`：获取锁会阻塞事件循环所在的线程，其他异步任务也会被卡住。异步任务之间需要互斥时使用 `asyncio.Lock`；它的同步原语并非线程安全，不能代替 `threading.Lock`。详情见 [Python 3.11 asyncio 并发与多线程说明](https://docs.python.org/3.11/library/asyncio-dev.html)。
+排查并发问题时，可以依次问：
 
-### 5. 用 `asyncio.to_thread()` 执行同步阻塞操作
+1. 当前代码是在事件循环、操作系统线程还是进程中运行？
+2. 被等待的函数是原生异步函数，还是会阻塞的同步函数？
+3. 是否有多个执行者读写同一份可变数据？如果有，每条读写路径是否都受保护？
+4. 是否在持锁时等待网络、数据库、队列或另一个 Future？
+5. 锁和数据是否只在一个进程内有效？部署多个 Worker 后是否仍满足业务要求？
+6. 外部调用、线程池任务和应用关闭是否都有超时与错误处理？
 
-`asyncio.to_thread()` 把同步函数放到单独的线程执行，并返回一个可等待的协程；`await` 后得到同步函数的返回值。它适合文件读写或同步网络调用等 I/O 密集操作，避免这些操作阻塞事件循环。
+### 参考资料
 
-```python
-import asyncio
-import time
+本节示例按 Python 3.11 编写；线程 API、线程池、队列和异步锁的限制以对应官方文档为准。
 
-
-def blocking_io():
-    time.sleep(0.1)  # 模拟同步阻塞 I/O
-    return "操作完成"
-
-
-async def main():
-    result = await asyncio.to_thread(blocking_io)
-    print(result)
-
-
-asyncio.run(main())
-```
-
-- **调用形式**：`asyncio.to_thread(func, /, *args, **kwargs)`；`func` 是要在线程中运行的同步函数，其余位置和关键字参数会传给该函数。
-- **返回值**：返回协程；等待它会得到 `func` 的结果或异常。
-- **限制**：在常规 CPython 中，受 GIL 影响，它通常用于 I/O 密集工作，不会自动加速纯 Python 的 CPU 密集计算。CPU 密集任务可考虑进程池。
-
-更多细节见 [Python 3.11 Coroutines and Tasks：Running in Threads](https://docs.python.org/3.11/library/asyncio-task.html) 和 [threading 文档](https://docs.python.org/3.11/library/threading.html)。
+- [Python 3.11：threading](https://docs.python.org/3.11/library/threading.html)
+- [Python 3.11：concurrent.futures](https://docs.python.org/3.11/library/concurrent.futures.html)
+- [Python 3.11：queue](https://docs.python.org/3.11/library/queue.html)
+- [Python 3.11：asyncio 在工作线程中运行同步代码](https://docs.python.org/3.11/library/asyncio-task.html#running-in-threads)
+- [Python 3.11：asyncio 同步原语](https://docs.python.org/3.11/library/asyncio-sync.html)
+- [SQLAlchemy 2.0：AsyncSession 与并发任务](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html#using-asyncsession-with-concurrent-tasks)
 
 ## 使用 uv 搭建和运行 Python 项目
 
