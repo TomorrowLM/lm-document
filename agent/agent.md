@@ -6947,17 +6947,43 @@ print(result["messages"][-1].content)
 
 # LangGraph
 
-## LangGraph 是什么，适合解决什么问题
+## 概览与适用场景
 
-LangGraph 是用于编排有状态、需要持续运行的 Agent 工作流的框架。它把程序表示为一张图：节点执行模型或工具逻辑，边决定接下来运行哪个节点，状态在节点之间传递和更新。这样可以清楚地表达分支、循环、暂停和恢复。
+LangGraph 用来把多个步骤、分支和循环组织成一条可控的工作流，常用于需要保存状态的 Agent。它把流程表示成图：节点执行模型、工具或 Python 逻辑；边选择下一步；状态在节点之间传递和更新。这样可以明确表达“做什么、接下来去哪、什么时候结束”。
 
-LangGraph 可以与 LangChain 的模型、消息和工具组件一起使用，也可以独立使用。简单的线性问答链用固定链路通常更直接；当流程需要多轮工具调用、条件分支、状态持久化或人工审批时，可以考虑使用 LangGraph。
+LangGraph 可以配合 LangChain 的模型、消息和工具使用，也可以独立使用。只有一条固定步骤的简单问答通常用普通链更容易；当流程需要根据结果分支、反复调用工具、跨多轮保留状态或等待人工审批时，图结构会更合适。
 
-## 核心概念
+### 主要功能
 
-### Graph（图）
+| 能力 | 作用 | 例子 |
+| --- | --- | --- |
+| 分支和循环 | 根据状态决定下一步，或重复执行一组节点 | Agent 调用工具后回到模型；模型给出最终回答时结束 |
+| 状态持久化 | checkpointer（检查点保存器）在图执行后保存状态快照，以便按 ID 继续运行或查看历史 | 用户下一轮提问时载入同一段对话历史 |
+| 人机交互 | 在指定步骤暂停，等待人检查、批准或修改后再继续 | 发送邮件前先展示收件人和正文 |
+| 流式输出 | 在执行过程中逐步返回节点更新或模型消息 | 页面显示 Agent 正在查询工具，随后展示回答 |
+| 生态集成 | 复用 LangChain 的模型、消息、工具；可用 LangSmith 查看运行追踪 | 追踪一次请求经过哪些节点及各节点耗时 |
 
-LangGraph 把工作流表示为状态、节点和边的组合：
+这些能力由应用选择和配置：例如持久化要传入 checkpointer，人工审批要在图中设置暂停点。检查点能保存恢复所需的状态，但不会撤销已经发出的邮件或回滚数据库写入；外部操作仍需应用自行处理重试和幂等。
+
+## 核心概念与 Graph API
+
+```mermaid
+flowchart LR
+    S([START]) --> N[节点读取共享状态]
+    N --> U[节点返回字段更新]
+    U --> R[Reducer 合并状态]
+    R --> E{边选择后续路径}
+    E -->|继续或循环| N
+    E -->|结束| F([END])
+```
+
+这张图概括一次图运行的控制过程：从 `START` 进入节点，节点读取共享状态并返回字段更新，Reducer 将更新并入状态，边再决定进入下一节点、继续循环或到 `END` 结束。它说明的是 LangGraph 的通用执行机制，不对应某一个具体 Agent 示例。
+
+### Graph 与 State（图与状态）
+
+#### Graph：工作流由 State、Node、Edge 组成
+
+Graph（图）的具体作用是编排工作流：指定入口、调度节点、按边选择下一步，并在 `END` 停止。节点负责模型调用、工具执行等业务逻辑；图负责把这些节点连接起来，并让它们通过共享状态衔接。
 
 | 组成部分 | 负责什么 | 例子 |
 | --- | --- | --- |
@@ -6965,11 +6991,40 @@ LangGraph 把工作流表示为状态、节点和边的组合：
 | Node（节点） | 根据当前状态执行一项工作 | 调用模型、执行工具、处理 Python 逻辑 |
 | Edge（边） | 决定接下来运行哪个节点或结束流程 | 固定转到工具节点，或按模型输出分支 |
 
-#### StateGraph
+#### State（状态）：节点共享的数据
 
-`StateGraph` 是构建共享状态图的主要类。创建时传入状态模式，随后注册节点、连接边，最后编译成可执行图。
+状态是图运行过程中保存并在节点之间传递的数据。每个节点读取当前状态，再返回需要更新的字段；后续节点会看到合并后的状态。
 
-最小示例：
+##### Schema（模式）
+
+状态模式（schema）规定状态有哪些字段以及各字段的类型。比如问答图可以保存 `question`、`documents` 和 `answer`。
+
+| 定义方式 | 适合情况 |
+| --- | --- |
+| `TypedDict` | 声明有哪些字段及其类型，适合大多数图状态 |
+| Pydantic 模型 | 还需要默认值或运行时数据校验 |
+
+默认情况下，图的输入、输出和所有节点都使用同一状态模式。如果用户只需要提交 `question`，图内部还要保存检索出的 `documents`，最终只返回 `answer`，可以分别设置 `input_schema` 和 `output_schema` 来定义外部输入、输出；内部节点仍可使用包含中间字段的状态模式。
+
+##### Reducers（归约器）
+
+Reducer 决定节点返回的字段更新如何并入已有状态：
+
+| 规则 | 更新方式 | 常见用途 |
+| --- | --- | --- |
+| 默认规则 | 新值替换该字段旧值，其他未更新字段保留 | 计数、状态标志、单个结果 |
+| `MessagesState` 的消息规则 | 合并消息更新到 `messages` | 保存对话历史 |
+| 自定义 reducer | 按应用需要组合新旧值 | 合并多个并行节点的结果 |
+
+`MessagesState` 是 LangGraph 提供的常用消息状态，`messages` 字段带有消息 reducer：新消息会合并进历史，而不是把整份消息列表替换掉。
+
+例如，状态 `{"count": 1, "note": "保留"}` 收到节点更新 `{"count": 2}` 后，变为 `{"count": 2, "note": "保留"}`。多个节点若在同一 superstep（图的一轮执行）并行写入同一字段，默认规则无法合并这些更新，可能触发冲突；此时要为字段配置合适的 reducer。
+
+#### StateGraph：用状态模式构建图
+
+`StateGraph` 是构建共享状态图的主要类。创建时传入状态模式，再注册节点和连接边，最后调用 `compile()` 生成可执行图。
+
+##### 完整最小示例
 
 ```python
 from typing import TypedDict
@@ -6990,6 +7045,8 @@ builder = StateGraph(State)
 builder.add_node("increment", increment)
 builder.add_edge(START, "increment")
 builder.add_edge("increment", END)
+
+# compile() 生成可执行图；此例不启用状态持久化。
 app = builder.compile()
 
 result = app.invoke({"count": 1, "note": "保留这段状态"})
@@ -6997,42 +7054,28 @@ print(result)
 # {'count': 2, 'note': '保留这段状态'}
 ```
 
-示例按以下顺序构图：
+##### API 调用流程
 
-1. `StateGraph(State)`：用 `State` 规定状态字段。
-2. `builder.add_node(name, action)`：用节点名 `increment` 注册函数 `increment`。
-3. `builder.add_edge(start, end)`：从 `START` 连到节点，再从节点连到 `END`。
-4. `builder.compile()`：检查并编译图，生成运行对象 `app`。
-5. `app.invoke(input)`：传入初始状态，运行至结束并返回最终状态。
-
-#### 编译图
-
-构建器负责描述状态、节点和流向；编译后的对象负责执行。编译时可传入 `checkpointer` 保存图状态。运行时，`invoke()` 返回最终状态，`stream()` 逐步返回执行结果，`batch()` 批量处理多份输入。
-
-### State（状态）
-
-#### Schema（模式）
-
-状态是图运行过程中保存的数据。比如问答图可以保存 `question`、`documents` 和 `answer`。状态模式（schema）就是这些字段及其类型的定义。
-
-| 定义方式 | 适合情况 |
-| --- | --- |
-| `TypedDict` | 声明有哪些字段及其类型，适合大多数图状态 |
-| Pydantic 模型 | 还需要默认值或运行时数据校验 |
-
-默认情况下，图的输入、输出和所有节点都使用同一状态模式。如果对外接收的输入、返回的结果与图内部状态不同，可以分别设置 `input_schema` 和 `output_schema`。节点通常共享状态；需要隐藏中间数据时，也可以使用只供图内部节点传递的状态字段。
-
-#### Reducers（归约器）
-
-Reducer 决定每个字段的更新如何并入状态：
-
-| 规则 | 更新方式 | 常见用途 |
-| --- | --- | --- |
-| 默认规则 | 新值替换该字段旧值，其他未更新字段保留 | 计数、状态标志、单个结果 |
-| `MessagesState` 的消息规则 | 合并消息更新到 `messages` | 保存对话历史 |
-| 自定义 reducer | 按应用需要组合新旧值 | 合并多个并行节点的结果 |
-
-例如，状态 `{"count": 1, "note": "保留"}` 收到节点更新 `{"count": 2}` 后，变为 `{"count": 2, "note": "保留"}`。多个节点若在同一 superstep（图的一轮执行）并行写入同一字段，默认规则无法合并这些更新，可能触发冲突；此时要为字段配置合适的 reducer。
+1. **`StateGraph(State)`**
+   - **创建实例参数**
+     - `State`：状态模式，规定节点共享状态中的字段和类型。
+2. **`builder.add_node(name, action)`**
+   - **实例调用方法**
+     - `name`：图中唯一的节点名，供边和路由引用。
+     - `action`：接收当前状态并返回字段更新的函数或 Runnable。
+3. **`builder.add_edge(start, end)`**
+   - **实例调用方法**
+     - `start`：起点节点名，也可以是 `START`。
+     - `end`：目标节点名，也可以是 `END`。
+     - 本例两次调用分别指定入口到 `increment`，以及 `increment` 到结束。
+4. **`builder.compile()`**
+   - **实例调用方法**
+     - 在节点和边配置完成后编译图；调用时不会运行节点。
+     - 返回值：可执行图 `app`。需要保存运行状态时，可以额外传入 `checkpointer`；状态持久化会在后文说明。
+5. **`app.invoke(input)`**
+   - **实例调用方法**
+     - `input`：本次运行的初始状态；本例传入 `count` 和 `note`。
+     - 返回值：运行结束后的完整状态；本例从 `result` 读取 `count` 和 `note`。
 
 ### Nodes（节点）
 
@@ -7050,11 +7093,11 @@ Reducer 决定每个字段的更新如何并入状态：
 
 #### START 节点
 
-`START` 是 LangGraph 提供的虚拟入口，不是应用节点，也不需要用 `add_node()` 注册。导入方式为 `from langgraph.graph import START`。固定入口可以用 `builder.add_edge(START, "agent")` 指定；demo 中的 `workflow.set_entry_point("agent")` 与它等价。
+`START` 是表示“图从这里开始”的边界标记，不是应用节点，因此不需要用 `add_node()` 注册。导入方式为 `from langgraph.graph import START`。固定入口可以用 `builder.add_edge(START, "agent")`，也可以调用 `builder.set_entry_point("agent")`；两种写法都会让每次运行从 `agent` 开始。
 
 #### END 节点
 
-`END` 是 LangGraph 提供的虚拟终点，不是应用节点，也不需要用 `add_node()` 注册。导入方式为 `from langgraph.graph import END`。用 `builder.add_edge("agent", END)` 表示节点完成后结束；条件路由函数也可以返回 `END`。图到达终点后，编译图的 `invoke()` 返回最终状态。
+`END` 是表示“图在这里结束”的边界标记，不是应用节点，也不需要用 `add_node()` 注册。导入方式为 `from langgraph.graph import END`。`builder.add_edge("agent", END)` 表示 `agent` 完成后结束；条件路由函数返回 `END` 也会结束本次运行。图结束时，`invoke()` 返回最终状态。
 
 ### Edges（边）
 
@@ -7066,174 +7109,408 @@ Reducer 决定每个字段的更新如何并入状态：
 
 #### 条件边与条件入口
 
-条件边使用 `add_conditional_edges(source, route, path_map=None)`：图在指定的 `source` 处调用路由函数 `route(state)`，根据返回值选择下一个节点或结束图。路由函数可以返回节点名、多个节点名或 `END`。
+普通边把下一步固定下来；**条件边**则先检查当前状态，再选择下一步。负责判断的函数称为**路由函数**：它接收状态，返回一个表示去向的值，本身不负责执行下一个节点。
 
-demo 中的 `should_continue` 检查 Agent 节点刚写入的最后一条 AI 消息：
+例如，订单金额达到 100 时进入人工审核，否则直接结束。下面的代码不需要模型或外部服务：
 
 ```python
-from typing import Literal
-from langgraph.graph import END, MessagesState
+from typing import TypedDict
+from langgraph.graph import END, START, StateGraph
 
 
-def should_continue(state: MessagesState) -> Literal["tools", END]:
-    last_message = state["messages"][-1]
-    if last_message.tool_calls:
-        return "tools"
-    return END
+class OrderState(TypedDict):
+    amount: int
+    result: str
 
-workflow.add_conditional_edges("agent", should_continue)
+
+def check_order(state: OrderState):
+    return {"result": "已检查"}
+
+
+def manual_review(state: OrderState):
+    return {"result": "需要人工审核"}
+
+
+def choose_next(state: OrderState):
+    # 节点完成后，根据当前状态返回路由标签。
+    return "review" if state["amount"] >= 100 else "done"
+
+
+builder = StateGraph(OrderState)
+builder.add_node("check_order", check_order)
+builder.add_node("manual_review", manual_review)
+builder.add_edge(START, "check_order")
+builder.add_conditional_edges("check_order", choose_next, {
+    "review": "manual_review", "done": END,
+})
+builder.add_edge("manual_review", END)
+app = builder.compile()
+
+print(app.invoke({"amount": 120, "result": ""})["result"])  # 需要人工审核
+print(app.invoke({"amount": 50, "result": ""})["result"])   # 已检查
 ```
 
-调用 `add_conditional_edges(source, route, path_map=None)` 时，可以把三个参数理解成“从哪里判断、由谁判断、如何把判断结果对应到目标节点”：
+调用 `builder.add_conditional_edges(source, path, path_map)` 注册条件边：
 
-- **`source`：从哪里开始判断**
-  - 填节点名，表示该节点运行完成后再分流。demo 填 `"agent"`，所以模型节点结束后调用路由函数。
-  - 填 `START`，表示收到初始状态后、任何应用节点运行前就选择入口；这是条件入口的用法。
-- **`route`：由谁判断走哪条路**
-  - 填一个接收当前状态的函数。demo 填 `should_continue`，它读取最后一条 AI 消息：有 `tool_calls` 就返回 `"tools"`，没有就返回 `END`。
-  - 没有提供 `path_map` 时，返回的 `"tools"` 必须和 `workflow.add_node("tools", tool_node)` 中的节点名一致；`END` 表示结束图。工具节点执行后，普通边 `workflow.add_edge("tools", "agent")` 再把流程送回 Agent。
-- **`path_map`：把判断标签对应到实际目标**
-  - 可省略。省略时，route 直接返回目标节点名或 `END`，这正是 demo 的写法。
-  - 如果想让 route 返回更易读的判断标签，可用 `path_map` 映射到实际目标。例如 `workflow.add_conditional_edges("agent", choose_path, path_map={"needs_tool": "tools", "finished": END})` 中，`choose_path` 返回 `"needs_tool"` 会进入 `tools` 节点，返回 `"finished"` 会结束图。
-- **返回类型和并行分支**
-  - `Literal["tools", END]` 是类型提示，只说明 `should_continue` 允许返回哪些值；实际路由由函数的 `return` 语句决定。
-  - route 可以返回多个目标节点名，让它们在下一 superstep 并行运行；只需择一分支时返回一个目标。
+- **`source`**：从哪个节点开始判断。本例为 `"check_order"`；该节点执行完毕、更新并入状态后，才调用路由函数。
+- **`path`**：路由函数。本例为 `choose_next`，接收当前状态，返回 `"review"` 或 `"done"`；它返回的是标签，不是状态更新。
+- **`path_map`**：把标签映射到目标。本例中 `"review"` 对应 `"manual_review"` 节点，`"done"` 对应 `END`。该参数可省略；省略后，路由函数必须直接返回已注册的节点名或 `END`。
 
-#### 入口点（固定入口）
+金额为 120 时，执行顺序为 `START → check_order → manual_review → END`；金额为 50 时，路由选择 `END`，不会运行 `manual_review`。
 
-`add_edge(START, "agent")` 和 `set_entry_point("agent")` 都表示所有输入先进入 `agent`。demo 使用 `set_entry_point`。
+条件边也可以从 `START` 开始：例如 `builder.add_conditional_edges(START, choose_next, path_map)` 根据初始状态选择第一个节点，这称为**条件入口**。路由函数还可以返回多个目标，让对应节点在下一轮并行执行；只选择一条路径时返回一个目标即可。
+
+同样的思路适用于后面的工具调用 Agent：路由函数检查模型消息是否含有工具调用，有则转到工具节点，没有则结束。
+
+#### 固定入口
+
+`add_edge(START, "agent")` 和 `set_entry_point("agent")` 都表示所有输入先进入 `agent`。前者把入口表示为一条普通边；后者是专门设置固定入口的写法。
 
 ## 构建工具调用 Agent
 
-下面用一个模拟天气查询工具展示模型与工具之间的循环。模型可以请求工具；`ToolNode` 执行请求后把工具结果写回消息状态；图再调用模型，直到模型不再请求工具。
+### ToolNode：执行工具调用
 
-运行此示例需要 `langgraph`、`langchain-openai`，以及支持工具调用的聊天模型服务配置。项目锁文件中 LangGraph 版本为 `1.2.11`，它目前由 `langchain` 间接依赖；若项目代码直接依赖 LangGraph，可在项目根目录运行 `uv add langgraph`，将它明确加入项目依赖并更新锁文件。配置 `OPENAI_API_KEY`；若使用 OpenAI 兼容服务，还需按服务商设置 `OPENAI_BASE_URL` 和可用模型名。
+工具调用 Agent 通常让模型选择工具，再由图执行工具并把结果交回模型。`ToolNode` 是处理工具调用的节点：它读取最后一条 AI 消息中的 `tool_calls`，执行对应工具并返回工具消息。
+
+下面只演示工具节点。手工构造一条工具调用消息，不需要模型服务或凭据；天气结果是固定文本。
 
 ```python
-from typing import Literal
-
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
-from langchain_openai import ChatOpenAI
-from langgraph.checkpoint.memory import MemorySaver
-from langgraph.graph import END, MessagesState, StateGraph
+from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
 
-# @tool 将 Python 函数转换成模型可选择调用的工具。
 @tool
-def search(query: str) -> str:
-    """模拟搜索天气信息，返回固定结果。"""
-    if "上海" in query.lower() or "shanghai" in query.lower():
-        return "现在 30 度，有雾。"
-    return "现在 35 度，阳光明媚。"
+def weather(city: str) -> str:
+    """查询指定城市的模拟天气。"""
+    return f"{city}：晴天"
 
 
-# ToolNode 执行模型发出的工具调用；bind_tools 只把工具定义交给模型。
-tools = [search]
-tool_node = ToolNode(tools)
-model = ChatOpenAI(model="gpt-4o", temperature=0).bind_tools(tools)
+builder = StateGraph(MessagesState)
+builder.add_node("tools", ToolNode([weather]))
+builder.add_edge(START, "tools")
+builder.add_edge("tools", END)
+app = builder.compile()
 
-
-def call_model(state: MessagesState):
-    # 模型读取完整消息历史，返回回答或工具调用请求。
-    response = model.invoke(state["messages"])
-    # MessagesState 会把这条新消息合并进已有列表。
-    return {"messages": [response]}
-
-
-def should_continue(state: MessagesState) -> Literal["tools", END]:
-    last_message = state["messages"][-1]
-    # 有工具调用就执行 tools；没有则结束图运行。
-    if last_message.tool_calls:
-        return "tools"
-    return END
-
-
-workflow = StateGraph(MessagesState)
-workflow.add_node("agent", call_model)
-workflow.add_node("tools", tool_node)
-# 固定从 agent 开始；工具完成后再回到 agent。
-workflow.set_entry_point("agent")
-workflow.add_conditional_edges("agent", should_continue)
-workflow.add_edge("tools", "agent")
-
-# 检查点按 thread_id 保存消息状态，供后续调用恢复。
-checkpointer = MemorySaver()
-app = workflow.compile(checkpointer=checkpointer)
-config = {"configurable": {"thread_id": "42"}}
-
-# 第一轮提问：模型可决定是否调用 search 工具。
-result = app.invoke(
-    {"messages": [HumanMessage(content="上海的天气怎么样？")]},
-    config=config,
-)
-print(result["messages"][-1].content)
-
-# 相同 thread_id 会载入前一轮消息，支持依赖上下文的追问。
-result = app.invoke(
-    {"messages": [HumanMessage(content="我问的那个城市？")]},
-    config=config,
-)
-print(result["messages"][-1].content)
-
-# 把已编译的图导出为 PNG，保存到当前工作目录。
-graph_png = app.get_graph().draw_mermaid_png()
-with open("langgraph_hello.png", "wb") as image_file:
-    image_file.write(graph_png)
+# 模拟模型请求 weather(city="上海")，id 用于关联工具结果。
+request = AIMessage(content="", tool_calls=[{
+    "name": "weather", "args": {"city": "上海"}, "id": "call-1", "type": "tool_call"
+}])
+result = app.invoke({"messages": [request]})
+print(result["messages"][-1].content)  # 上海：晴天
 ```
 
-### 跟踪工具调用的执行流程
+1. **`@tool`**：将函数声明为工具；函数名、参数类型和文档字符串描述工具的用途与输入。
+2. **`ToolNode([weather])`**
+   - **创建实例参数**：工具列表；节点按调用请求中的名称找到 `weather` 并传入 `city`。
+3. **`app.invoke({"messages": [request]})`**
+   - **实例调用方法**：输入包含工具调用请求的 AI 消息；返回更新后的消息状态，其中最后一条为工具结果。
 
-1. `StateGraph(MessagesState)` 声明图使用消息状态；`MessagesState` 的 `messages` 字段会合并新消息。
-2. `workflow.set_entry_point("agent")` 设置固定入口。它与 `workflow.add_edge(START, "agent")` 等价。
-3. `model.bind_tools(tools)` 把工具定义交给模型。模型收到对话后生成普通回答或工具调用请求；绑定工具本身不会执行 Python 函数。
-4. `should_continue` 检查最后一条 AI 消息：有 `tool_calls` 就转到 `tools`，没有就返回 `END`。模型是否调用工具由模型决定。
-5. `ToolNode` 执行模型请求的 `search`，把工具结果写入消息状态；普通边再把流程送回 `agent`，让模型读取结果并作答。这个循环可重复，直到模型不再请求工具。
-6. `MemorySaver` 配合 `thread_id="42"` 保存消息历史。第二次 `app.invoke(...)` 使用相同 ID，因此模型能根据上一轮内容回答追问；换一个 ID 则进入另一条线程。
-7. `app.get_graph().draw_mermaid_png()` 导出编译后的图，示例将图片写入当前工作目录下的 `langgraph_hello.png`。
+### 路由与执行流程
 
-搜索工具只返回固定天气文本，不访问真实天气服务。模型调用需要有效凭据，并可能产生服务费用。
+实际 Agent 使用支持工具调用的聊天模型，通过 `model.bind_tools([weather])` 把工具定义交给模型。绑定不会执行工具；模型调用返回的 AI 消息可能包含 `tool_calls`。图把消息写入状态后，可使用前面的 `should_continue` 条件路由：有工具请求就进入 `tools`，没有请求就到 `END`。工具节点完成后，用普通边将流程送回模型节点，让模型读取工具结果并继续回答；这个过程可以重复。
 
-## 流式输出与图结构可视化
+## 运行能力
 
-`stream()` 适合需要边执行边显示进度的应用。常用模式包括：`updates` 逐个返回节点产生的状态更新；`values` 在每一步返回完整状态；`messages` 返回模型生成的消息块，可用于展示 Token 流。具体流中包含哪些事件，取决于节点和所选模式。
+### 流式输出
+
+`invoke()` 等图运行结束后返回最终状态；`stream()` 则在运行过程中逐步产出结果，适合需要实时展示进度的应用。选择 `stream_mode` 决定每次迭代得到什么：
+
+| 模式 | 每次产出 | 适合用途 |
+| --- | --- | --- |
+| `updates` | 本轮运行过的节点及其状态更新 | 展示哪个节点刚完成了什么工作 |
+| `values` | 当前完整状态 | 调试或查看每一步的整体状态 |
+| `messages` | 模型消息块及对应元数据 | 逐步显示模型生成的文字；模型和集成需要支持流式输出 |
+
+下面复用“StateGraph”最小示例编译出的计数图 `app`；先运行该示例，再执行这段代码。
 
 ```python
-stream_config = {"configurable": {"thread_id": "weather-stream"}}
-
-for update in app.stream(
-    {"messages": [HumanMessage(content="上海天气怎么样？")]},
-    config=stream_config,
-    stream_mode="updates",
-):
-    print(update)
-
-# 返回 Mermaid 图文本，可贴到支持 Mermaid 的查看器中渲染。
-print(app.get_graph().draw_mermaid())
+for update in app.stream({"count": 1, "note": "保留这段状态"}, stream_mode="updates"):
+    print(update)  # {'increment': {'count': 2}}
 ```
 
-完整示例用 `app.get_graph().draw_mermaid_png()` 把流程导出为 PNG。若只需检查结构，也可以调用 `app.get_graph().draw_mermaid()` 查看 Mermaid 文本；PNG 渲染需要当前环境具备相应依赖。
+- **`app.stream(input, stream_mode="updates")`**
+  - **实例调用方法**：`input` 是图的初始状态；`stream_mode` 选择返回内容。方法返回可迭代对象，本例产出 `increment` 节点的更新，而不是整份状态。
 
-## 保存状态与对话记忆
+### 图结构可视化
 
-检查点保存器在图运行过程中保存状态快照。编译图时传入 checkpointer 后，每次调用还要在 `configurable` 中提供 `thread_id`，以标识要读取或更新的线程：相同 ID 延续同一线程，不同 ID 使用不同状态。
+编译后的图可以导出为 Mermaid 文本或 PNG，用来查看节点和边的结构；生成图结构不会执行节点。下面沿用“StateGraph”最小示例的计数图 `app`。
 
-`InMemorySaver` 只将检查点保存在当前进程内，程序退出后数据会丢失。需要跨进程或重启保留状态时，应配置相应的持久化 checkpointer。检查点提供的是线程级的短期状态；跨用户、跨线程共享的长期资料需要另行设计存储和访问控制。`thread_id` 只是定位线程的键，不是身份验证凭据。
+```python
+# 生成 Mermaid 文本，便于在支持 Mermaid 的查看器中预览。
+mermaid_text = app.get_graph().draw_mermaid()
+print(mermaid_text)
+```
 
-## 人机交互
+`app.get_graph()` 返回图结构，`draw_mermaid()` 返回 Mermaid 字符串；也可以使用 `draw_mermaid_png()` 获取 PNG 字节。PNG 渲染方式可能依赖网络或本地渲染环境。
 
-对于发送消息、执行代码或修改数据等需要审批的步骤，可以在节点中调用 `interrupt(...)` 暂停图并向调用方返回待处理内容。调用方检查状态并取得人工决定后，使用同一 `thread_id` 和 `Command(resume=...)` 恢复执行。中断依赖 checkpointer 保存暂停时的状态；恢复时节点可能从头重新执行，因此有外部副作用的操作需要设计成可安全重试。
+### 状态持久化与对话记忆
 
-## 进阶工作流
+#### 检查点与 `thread_id`
+
+检查点（checkpoint）是图在执行过程中保存的状态快照；启用 checkpointer 后，LangGraph 会在每轮执行（superstep）后保存状态，供后续恢复或查看历史。
+
+`thread_id` 是应用提供的状态记录 ID。LangGraph 把同一 ID 下持续积累的状态历史称为一个 `thread`，这里指逻辑记录，不是操作系统线程。同一 ID 会继续读取和更新同一份状态；换一个 ID 则使用另一份独立状态。对话图使用 `MessagesState` 等消息合并规则时，同一 ID 下的新消息可以并入旧消息历史。
+
+#### 示例：同一 ID 延续状态
+
+下面复用“StateGraph”最小示例中的计数图构建器 `builder`：它的 `increment` 节点每次将 `count` 加一。先运行该示例，再重新编译并调用：
+
+```python
+from langgraph.checkpoint.memory import InMemorySaver
+
+app = builder.compile(checkpointer=InMemorySaver())
+config_a = {"configurable": {"thread_id": "user-a"}}
+config_b = {"configurable": {"thread_id": "user-b"}}
+
+app.invoke({"count": 1, "note": "小林"}, config=config_a)
+# 第二次只更新 note；同一 ID 会读取已保存的 count，再加一。
+result_a = app.invoke({"note": "继续"}, config=config_a)
+result_b = app.invoke({"count": 1, "note": "另一人"}, config=config_b)
+print(result_a)  # {'count': 3, 'note': '继续'}
+print(result_b)  # {'count': 2, 'note': '另一人'}
+```
+
+1. **`InMemorySaver()`**
+   - **创建实例参数**：本例无需参数；创建进程内的检查点保存器。
+2. **`builder.compile(checkpointer=...)`**
+   - **实例调用方法**：`checkpointer` 指定保存器；返回会保存运行状态的可执行图。
+3. **`app.invoke(input, config=config)`**
+   - **实例调用方法**：`input` 是本次状态输入或更新；`config["configurable"]["thread_id"]` 指定状态记录，返回运行后的状态。本例中 `user-a` 保留先前计数，`user-b` 使用独立状态。
+
+同样的机制可用于对话记忆：使用 `MessagesState` 存放消息后，同一 ID 的新消息会通过消息 reducer 合并到历史中。
+
+`InMemorySaver` 只把状态留在当前进程，适合练习；要在重启后继续运行，需换成数据库等持久化后端。检查点保存单个 `thread_id` 的短期状态；跨 ID 共享的长期资料（例如用户偏好）应放进 LangGraph Store 或应用数据库。历史检查点可以用于查看、重跑或分支执行，但不会撤回邮件或数据库写入；应用仍需保护外部操作的重试和幂等性。`thread_id` 也不是权限凭证，应用要自行校验访问权限。
+
+### 人机交互与中断
+
+#### 两种暂停方式
+
+人机交互（HITL）用于发送邮件、发布内容等需要人先检查的步骤：图暂停，调用方展示待审内容，取得决定后再恢复。两种暂停方式都需要 checkpointer，区别在于暂停点何时确定、恢复时是否要提交决定：
+
+| 方式 | 何时暂停 | 如何恢复 | 适用情况 |
+| --- | --- | --- | --- |
+| 固定断点 | 编译图时用 `interrupt_before` 或 `interrupt_after` 指定节点 | 用相同配置调用 `app.invoke(None, config=config)` | 每次运行都要在同一节点前后等待检查 |
+| 动态中断 | 节点运行时调用 `interrupt(value)` | 用相同配置调用 `app.invoke(Command(resume=decision), config=config)` | 暂停位置或待审内容要由当前状态决定 |
+
+例如 `builder.compile(checkpointer=checkpointer, interrupt_before=["publish"])` 在 `publish` 节点之前暂停；`interrupt_after=["publish"]` 则在它执行之后暂停。固定断点不向节点传入人工决定；动态中断会把 `value` 交给调用方，恢复后节点从 `interrupt()` 位置收到 `decision`。下面的审批示例展示动态中断的完整过程。
+
+#### 完整审批示例
+
+```python
+from typing import TypedDict
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+
+class ApprovalState(TypedDict):
+    action: str
+    status: str
+
+
+def request_approval(state: ApprovalState):
+    # interrupt 的内容会返回给调用方；恢复后返回人工提交的决定。
+    decision = interrupt({"action": state["action"], "question": "是否批准？"})
+    if decision == "approve":
+        return {"status": "approved"}
+    return {"status": "rejected"}
+
+
+builder = StateGraph(ApprovalState)
+builder.add_node("request_approval", request_approval)
+builder.add_edge(START, "request_approval")
+builder.add_edge("request_approval", END)
+checkpointer = InMemorySaver()
+app = builder.compile(checkpointer=checkpointer)
+config = {"configurable": {"thread_id": "approval-1"}}
+
+# 第一次调用会暂停，并返回交给人工查看的内容。
+paused = app.invoke(
+    {"action": "发送邮件", "status": "pending"},
+    config=config,
+)
+print(paused["__interrupt__"][0].value)
+
+# 人工批准后，以相同 thread_id 恢复这次运行。
+result = app.invoke(Command(resume="approve"), config=config)
+print(result["status"])  # approved
+```
+
+上例按以下调用顺序使用 API：
+
+1. **`interrupt(value)`**
+   - **调用方式**：在图节点执行期间调用。`value` 是交给调用方展示的待审内容；首次到达这里时图会暂停，恢复后该调用位置会得到人工提交的值。
+2. **`Command(resume=value)`**
+   - **创建实例参数**：`resume` 是人工决定或编辑后的值，本例传入 `"approve"`；传入其他值时，示例节点会把结果记录为拒绝。
+3. **`app.invoke(input, config=config)`**
+   - **实例调用方法**：恢复时把 `Command(resume=value)` 作为 `input`，并传入原来的 `config`；返回恢复后的最终状态。
+
+动态中断必须配合 checkpointer；恢复时继续使用原来的 `thread_id`，这样 LangGraph 才能找到暂停时的状态记录。节点在 `interrupt()` 之前的代码可能再次执行，所以不要在中断前执行无法安全重试的外部副作用。`interrupt` 提交的内容应保持简单、可序列化。
+
+## 工作流设计模式
 
 ### 多 Agent 协作
 
-多 Agent 工作流把不同职责分给不同 Agent 节点，例如一个 Agent 收集资料，另一个 Agent 根据资料生成图表。边负责安排协作顺序或根据共享状态路由；需要执行工具时可连接工具节点。只有当任务确实需要不同专长或独立上下文时才增加多个 Agent，否则额外的模型调用和路由会增加延迟与维护成本。
+多 Agent 协作是把一个任务分给职责不同的 Agent，再用图控制它们怎样交换结果、调用工具和结束。例如用户要求“查询数据并制作图表”：研究 Agent 负责获取数据，制图 Agent 负责根据数据生成图表。Agent 不必是不同模型；即使使用同一模型，也可以通过不同提示词和工具形成不同分工。
+
+#### 创建不同职责的 Agent
+
+实际使用时，先为每个 Agent 配置模型、职责提示词和可使用的工具。下面的 `create_agent()` 返回“提示词 → 绑定工具的聊天模型”组成的可调用对象；它负责生成回复或工具调用请求，工具本身仍由图中的 `ToolNode` 执行。示例使用模拟工具，运行前需安装 `langchain-openai`、配置 `OPENAI_API_KEY`，并确认模型支持工具调用。
+
+```python
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+
+
+@tool
+def get_data(topic: str) -> str:
+    """查询指定主题的模拟年度数据。"""
+    return f"{topic}：2023 年 10，2024 年 20"
+
+
+@tool
+def prepare_chart(data: str) -> str:
+    """根据数据准备模拟图表结果。"""
+    return f"已准备图表，数据：{data}"
+
+
+def create_agent(llm, tools, system_message: str):
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", "你正在与其他助手合作。{system_message} "
+                   "任务全部完成时，在最终回答中使用 FINAL ANSWER。"),
+        MessagesPlaceholder(variable_name="messages"),
+    ])
+    # 固定职责描述，把各 Agent 的消息历史交给模型。
+    return prompt.partial(system_message=system_message) | llm.bind_tools(tools)
+
+
+llm = ChatOpenAI(model="gpt-4o", temperature=0)
+research_agent = create_agent(llm, [get_data], "负责获取准确数据，交给制图助手。")
+chart_agent = create_agent(llm, [prepare_chart], "根据已有数据准备图表结果。")
+```
+
+1. **`ChatPromptTemplate.from_messages(...)`**：创建聊天提示模板；`system` 消息说明协作规则和角色职责，`MessagesPlaceholder(variable_name="messages")` 在调用时接收共享消息历史。`prompt.partial(system_message=...)` 提前填入各自职责。
+2. **`llm.bind_tools(tools)`**：把工具定义绑定到模型，返回可调用的模型对象。模型可以产生工具调用请求；绑定工具不会运行 Python 函数。
+3. **`prompt | llm.bind_tools(tools)`**：将提示模板和模型组合为可调用对象。比如 `research_agent.invoke({"messages": [...]})` 接收消息列表并返回 AI 消息；消息可能包含最终文本或 `tool_calls`。两个 Agent 可以共享 `llm`，但职责和绑定工具不同。
+
+例如在图的研究节点中调用 `research_agent.invoke(state)`，将得到的 AI 消息作为 `{"messages": [response], "sender": "researcher"}` 返回；制图节点同理调用 `chart_agent`。图中的 `ToolNode` 必须注册可能被请求的工具，例如 `ToolNode([get_data, prepare_chart])`，才能执行模型提出的工具调用。模型服务需要有效凭据，调用结果和是否使用工具由模型决定。
+
+#### 协作状态与路由机制
+
+一次协作需要明确三件事：
+
+- **共享什么**：把用户问题、Agent 回复和工具结果放进共享状态 `messages`，让后续节点能看到已有进展。用 `sender` 记录刚才发起工具调用的 Agent，方便工具执行后返回原处。
+- **如何交接**：Agent 产生工具调用时先进入工具节点；工具完成后按 `sender` 返回发起者。没有工具请求且任务未完成时，交给另一个 Agent。
+- **何时结束**：路由函数检查约定的完成信号，到达结束条件才转到 `END`；应用还应设置运行步数上限，避免循环一直进行。
+
+#### 定义状态并构建协作图
+
+下面接着“创建不同职责的 Agent”中的代码运行，复用已创建的 `research_agent`、`chart_agent`、`get_data` 和 `prepare_chart`。状态模式规定节点共享什么；节点调用 Agent 或工具；条件边决定接下来由谁执行。图中展示所有可能的路径，每次运行只会走其中符合条件的路径：
+
+```mermaid
+flowchart TD
+    S([START]) --> R[researcher]
+    R -->|continue| C[chart_generator]
+    C -->|continue| R
+    R -->|call_tool| T[call_tool]
+    C -->|call_tool| T
+    T -->|sender: researcher| R
+    T -->|sender: chart_generator| C
+    R -->|finish| E([END])
+    C -->|finish| E
+```
+
+```python
+from langchain_core.messages import HumanMessage
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
+
+
+class TeamState(MessagesState):
+    # messages 继承自 MessagesState，sender 记录最近调用的 Agent。
+    sender: str
+
+
+def researcher(state: TeamState):
+    response = research_agent.invoke(state)
+    return {"messages": [response], "sender": "researcher"}
+
+
+def chart_generator(state: TeamState):
+    response = chart_agent.invoke(state)
+    return {"messages": [response], "sender": "chart_generator"}
+
+
+def route(state: TeamState):
+    last = state["messages"][-1]
+    if last.tool_calls:
+        return "call_tool"  # 先执行模型请求的工具
+    if isinstance(last.content, str) and "FINAL ANSWER" in last.content:
+        return "finish"     # Agent 明确给出完成标记
+    return "continue"       # 交给另一个 Agent
+
+
+builder = StateGraph(TeamState)
+builder.add_node("researcher", researcher)
+builder.add_node("chart_generator", chart_generator)
+builder.add_node("call_tool", ToolNode([get_data, prepare_chart]))
+builder.add_edge(START, "researcher")
+builder.add_conditional_edges("researcher", route, {
+    "call_tool": "call_tool", "continue": "chart_generator", "finish": END,
+})
+builder.add_conditional_edges("chart_generator", route, {
+    "call_tool": "call_tool", "continue": "researcher", "finish": END,
+})
+# 工具执行后，根据 sender 返回提出工具请求的 Agent。
+builder.add_conditional_edges("call_tool", lambda state: state["sender"], {
+    "researcher": "researcher", "chart_generator": "chart_generator",
+})
+app = builder.compile()
+result = app.invoke(
+    {"messages": [HumanMessage(content="查询市场规模并准备图表结果。")], "sender": ""},
+    config={"recursion_limit": 20},
+)
+print(result["messages"][-1].content)
+```
+
+本例调用真实模型，但两个工具返回的是模拟文本，不会查询真实数据或生成图表。模型的回答和工具调用次数可能不同。
+
+1. **`MessagesState` 和 `StateGraph(TeamState)`**：`messages` 字段按消息规则合并新增消息；`sender` 是本例增加的普通状态字段。图中的节点共享这些状态，节点只需返回本次更新。
+2. **`ToolNode([get_data, prepare_chart])`**
+   - **创建实例参数**：工具列表。工具节点读取最后一条 AI 消息中的工具名和参数，执行对应工具，把结果作为 `ToolMessage` 写回状态。
+3. **`builder.add_conditional_edges(source, route, path_map)`**
+   - **实例调用方法**：`source` 指定路由发生在哪个节点之后；`route` 接收当前状态并返回标签；`path_map` 把标签映射到下一节点或 `END`。本例在两个 Agent 后检查工具请求和完成标记，在工具节点后根据 `sender` 返回发起者。
+4. **`app.invoke(input, config=...)`**
+   - **实例调用方法**：`input` 提供初始消息和 `sender`；`recursion_limit` 限制图执行的 superstep 数。返回最终状态，本例从最后一条消息读取结果；超过步数上限会报错，不代表任务已完成。
+
+要直接将协作图导出为 SVG，可以在 `app = builder.compile()` 后使用 Graphviz 渲染图结构。运行前需安装 Python 的 `graphviz` 包和 Graphviz 程序，并确保 `dot` 命令可用；导出过程不会调用模型。
+
+```python
+from pathlib import Path
+from graphviz import Digraph
+
+# 从已编译的图读取节点和边，再直接渲染为 SVG。
+graph = app.get_graph()
+svg_graph = Digraph(format="svg")
+for node in graph.nodes.values():
+    svg_graph.node(node.id, label=node.name)
+for edge in graph.edges:
+    svg_graph.edge(edge.source, edge.target, label=str(edge.data) if edge.data is not None else "",
+                   style="dashed" if edge.conditional else "solid")
+
+Path("multi_agent_graph.svg").write_bytes(svg_graph.pipe(format="svg"))
+```
+
+`app.get_graph()` 提供节点与边；`Digraph.node()` 和 `edge()` 添加节点、连线，条件边显示为虚线。`pipe(format="svg")` 返回 SVG 字节，最后写入当前工作目录下的 `multi_agent_graph.svg`。图中显示的是可能的执行路径，不是某一次运行的记录。
+
+`FINAL ANSWER` 只是示例约定的文本标记，模型可能遗漏、误用或过早结束；正式应用可改用结构化完成状态并验证结果。替换成真实数据查询或制图工具时，需要处理工具失败；若工具执行模型生成的 Python 代码，应在受隔离且权限受限的环境中运行。
 
 ### Plan-and-Execute 规划与执行
 
-Plan-and-Execute 将复杂任务拆成规划、执行和检查结果几个阶段。规划节点生成步骤，执行节点处理当前步骤，重新规划节点根据结果判断是否完成；未完成时继续执行或调整计划，完成后结束。
+Plan-and-Execute 把复杂请求拆成“先列步骤，再逐步完成，并检查是否还缺内容”。例如整理一份主题报告：规划节点把任务拆成几个部分；执行节点完成当前部分并把结果写入状态；重新规划节点检查已完成内容，决定继续、调整计划或结束。状态通常保存计划、已完成步骤和阶段性结果。
 
 ```mermaid
 flowchart LR
@@ -7245,11 +7522,17 @@ flowchart LR
 
 这是一种工作流设计模式，不是 LangGraph 自动保证的固定执行策略；每个节点如何生成、执行和检查计划，仍由应用代码与模型提示词决定。
 
-### 版本与参考资料
+整章可以按一条主线回顾：先用 State 定义流程要保存的数据，再用节点实现工作、用边安排顺序和分支；`StateGraph` 把它们组装起来，`compile()` 生成可执行图，`invoke()` 或 `stream()` 执行它。需要跨调用保留状态时再添加 checkpointer 和 `thread_id`；需要人工把关时再添加中断点。
 
-本章 API 按本地 `langgraph 1.2.11` 核对。示例沿用 demo 的 `MemorySaver`；在当前安装中它是 `InMemorySaver` 的兼容别名。LangGraph 接口会随版本演进，迁移或扩展时应再核对对应版本的官方文档。
+## 版本与参考资料
 
-参考：[LangGraph 概览](https://docs.langchain.com/oss/python/langgraph/overview)、[快速开始](https://docs.langchain.com/oss/python/langgraph/quickstart)、[Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api)、[定义和更新状态](https://docs.langchain.com/oss/python/langgraph/graph-api-state)、[构建分支与循环](https://docs.langchain.com/oss/python/langgraph/graph-api-control-flow)、[配置节点](https://docs.langchain.com/oss/python/langgraph/graph-api-nodes)、[流式输出](https://docs.langchain.com/oss/python/langgraph/streaming)、[图可视化](https://docs.langchain.com/oss/python/langgraph/graph-api-visualize)、[持久化](https://docs.langchain.com/oss/python/langgraph/persistence)、[中断与恢复](https://docs.langchain.com/oss/python/langgraph/interrupts)、[LangChain 多 Agent 模式](https://docs.langchain.com/oss/python/langchain/multi-agent)。
+本章 API 按 LangGraph `1.2.11` 核对。示例使用 `MemorySaver`；在该版本中它是 `InMemorySaver` 的兼容别名。LangGraph 接口会随版本演进，升级依赖后应核对对应版本的官方文档。
+
+参考资料：
+
+- **Graph API**：[LangGraph 概览](https://docs.langchain.com/oss/python/langgraph/overview)、[快速开始](https://docs.langchain.com/oss/python/langgraph/quickstart)、[Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api)、[定义和更新状态](https://docs.langchain.com/oss/python/langgraph/graph-api-state)、[构建分支与循环](https://docs.langchain.com/oss/python/langgraph/graph-api-control-flow)、[配置节点](https://docs.langchain.com/oss/python/langgraph/graph-api-nodes)。
+- **运行能力**：[流式输出](https://docs.langchain.com/oss/python/langgraph/streaming)、[图可视化](https://docs.langchain.com/oss/python/langgraph/graph-api-visualize)、[持久化](https://docs.langchain.com/oss/python/langgraph/persistence)、[中断与恢复](https://docs.langchain.com/oss/python/langgraph/interrupts)、[时间旅行](https://docs.langchain.com/oss/python/langgraph/use-time-travel)、[错误恢复](https://docs.langchain.com/oss/python/langgraph/fault-tolerance)。
+- **模式与追踪**：[LangSmith 可观察性](https://docs.langchain.com/oss/python/langgraph/observability)、[LangChain 多 Agent 模式](https://docs.langchain.com/oss/python/langchain/multi-agent)。
 
 # 微调
 
