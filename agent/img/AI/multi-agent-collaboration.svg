@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640" role="img" aria-labelledby="title desc">
+  <title id="title">多 Agent 协作图</title>
+  <desc id="desc">研究节点和制图节点可以相互交接、请求工具或结束；工具执行后按 sender 返回对应节点。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#53647b"/></marker>
+    <style>
+      .node{fill:#f2f4ff;stroke:#6675b7;stroke-width:2}.terminal{fill:#e5f4ec;stroke:#39815e;stroke-width:2}
+      .line{fill:none;stroke:#53647b;stroke-width:2;marker-end:url(#arrow)}.conditional{stroke-dasharray:7 5}
+      .label{font:15px 'Segoe UI',sans-serif;fill:#334155;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}
+      .name{font:600 19px 'Segoe UI',sans-serif;fill:#1e293b;text-anchor:middle;dominant-baseline:middle}
+      .caption{font:14px 'Segoe UI','Microsoft YaHei',sans-serif;fill:#52627b;text-anchor:middle}
+    </style>
+  </defs>
+  <rect width="960" height="640" fill="#fff"/>
+  <path class="line" d="M480 75 V125"/>
+  <path class="line conditional" d="M440 185 V315"/><text class="label" x="348" y="254">continue</text>
+  <path class="line conditional" d="M520 315 V185"/><text class="label" x="534" y="254">continue</text>
+  <path class="line conditional" d="M590 155 H730 V248"/><text class="label" x="621" y="143">call_tool</text>
+  <path class="line conditional" d="M590 345 H730 V312"/><text class="label" x="622" y="373">call_tool</text>
+  <path class="line conditional" d="M770 248 V115 H570 V125"/><text class="label" x="690" y="101">sender: researcher</text>
+  <path class="line conditional" d="M770 312 V402 H570 V375"/><text class="label" x="662" y="424">sender: chart_generator</text>
+  <path class="line conditional" d="M370 155 H180 V505 H410"/><text class="label" x="197" y="185">finish</text>
+  <path class="line conditional" d="M370 345 H280 V535 H410"/><text class="label" x="294" y="374">finish</text>
+  <rect class="terminal" x="410" y="20" width="140" height="55" rx="27"/><text class="name" x="480" y="48">START</text>
+  <rect class="node" x="370" y="125" width="220" height="60" rx="10"/><text class="name" x="480" y="155">researcher</text>
+  <rect class="node" x="370" y="315" width="220" height="60" rx="10"/><text class="name" x="480" y="345">chart_generator</text>
+  <rect class="node" x="670" y="248" width="160" height="64" rx="10"/><text class="name" x="750" y="280">call_tool</text>
+  <rect class="terminal" x="410" y="490" width="140" height="60" rx="30"/><text class="name" x="480" y="520">END</text>
+  <text class="caption" x="480" y="605">实线：固定入口　｜　虚线：根据路由条件选择的路径</text>
+</svg>

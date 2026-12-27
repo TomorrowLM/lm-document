@@ -7410,18 +7410,7 @@ chart_agent = create_agent(llm, [prepare_chart], "根据已有数据准备图表
 
 下面接着“创建不同职责的 Agent”中的代码运行，复用已创建的 `research_agent`、`chart_agent`、`get_data` 和 `prepare_chart`。状态模式规定节点共享什么；节点调用 Agent 或工具；条件边决定接下来由谁执行。图中展示所有可能的路径，每次运行只会走其中符合条件的路径：
 
-```mermaid
-flowchart TD
-    S([START]) --> R[researcher]
-    R -->|continue| C[chart_generator]
-    C -->|continue| R
-    R -->|call_tool| T[call_tool]
-    C -->|call_tool| T
-    T -->|sender: researcher| R
-    T -->|sender: chart_generator| C
-    R -->|finish| E([END])
-    C -->|finish| E
-```
+![多 Agent 协作图：Agent 交接、工具调用和结束路径](img/AI/multi-agent-collaboration.svg)
 
 ```python
 from langchain_core.messages import HumanMessage
@@ -7476,37 +7465,14 @@ result = app.invoke(
 print(result["messages"][-1].content)
 ```
 
-本例调用真实模型，但两个工具返回的是模拟文本，不会查询真实数据或生成图表。模型的回答和工具调用次数可能不同。
+本例调用真实模型，但两个工具返回的是模拟文本，不会查询真实数据或生成图表。下面以研究 Agent 先调用查询工具、再把结果交给制图 Agent 为例，按一次**可能的执行顺序**说明：
 
-1. **`MessagesState` 和 `StateGraph(TeamState)`**：`messages` 字段按消息规则合并新增消息；`sender` 是本例增加的普通状态字段。图中的节点共享这些状态，节点只需返回本次更新。
-2. **`ToolNode([get_data, prepare_chart])`**
-   - **创建实例参数**：工具列表。工具节点读取最后一条 AI 消息中的工具名和参数，执行对应工具，把结果作为 `ToolMessage` 写回状态。
-3. **`builder.add_conditional_edges(source, route, path_map)`**
-   - **实例调用方法**：`source` 指定路由发生在哪个节点之后；`route` 接收当前状态并返回标签；`path_map` 把标签映射到下一节点或 `END`。本例在两个 Agent 后检查工具请求和完成标记，在工具节点后根据 `sender` 返回发起者。
-4. **`app.invoke(input, config=...)`**
-   - **实例调用方法**：`input` 提供初始消息和 `sender`；`recursion_limit` 限制图执行的 superstep 数。返回最终状态，本例从最后一条消息读取结果；超过步数上限会报错，不代表任务已完成。
-
-要直接将协作图导出为 SVG，可以在 `app = builder.compile()` 后使用 Graphviz 渲染图结构。运行前需安装 Python 的 `graphviz` 包和 Graphviz 程序，并确保 `dot` 命令可用；导出过程不会调用模型。
-
-```python
-from pathlib import Path
-from graphviz import Digraph
-
-# 从已编译的图读取节点和边，再直接渲染为 SVG。
-graph = app.get_graph()
-svg_graph = Digraph(format="svg")
-for node in graph.nodes.values():
-    svg_graph.node(node.id, label=node.name)
-for edge in graph.edges:
-    svg_graph.edge(edge.source, edge.target, label=str(edge.data) if edge.data is not None else "",
-                   style="dashed" if edge.conditional else "solid")
-
-Path("multi_agent_graph.svg").write_bytes(svg_graph.pipe(format="svg"))
-```
-
-`app.get_graph()` 提供节点与边；`Digraph.node()` 和 `edge()` 添加节点、连线，条件边显示为虚线。`pipe(format="svg")` 返回 SVG 字节，最后写入当前工作目录下的 `multi_agent_graph.svg`。图中显示的是可能的执行路径，不是某一次运行的记录。
-
-`FINAL ANSWER` 只是示例约定的文本标记，模型可能遗漏、误用或过早结束；正式应用可改用结构化完成状态并验证结果。替换成真实数据查询或制图工具时，需要处理工具失败；若工具执行模型生成的 Python 代码，应在受隔离且权限受限的环境中运行。
+1. **输入任务，进入研究节点**：`app.invoke(input, config=...)` 接收初始状态，其中 `messages` 包含用户问题，`sender` 初始为空。图从 `START` 进入 `researcher`，调用 `research_agent.invoke(state)`。
+2. **研究 Agent 请求工具**：假设模型返回的 AI 消息包含 `get_data` 的工具调用，`researcher` 返回该消息并设置 `sender="researcher"`。`MessagesState` 将新消息合并到 `messages`；`sender` 则记录当前 Agent。
+3. **路由到工具节点**：`route(state)` 检查最后一条 AI 消息，发现 `tool_calls` 后返回 `"call_tool"`。`researcher` 的条件边通过 `path_map` 将此标签映射到 `call_tool` 节点。
+4. **执行工具并返回发起者**：`ToolNode([get_data, prepare_chart])` 按请求中的工具名和参数执行对应函数，把结果以 `ToolMessage` 加入 `messages`。它没有更新 `sender`，因此 `sender` 仍为 `"researcher"`。接着 `lambda state: state["sender"]` 返回这个值，条件边按映射将流程送回 `researcher`。
+5. **研究节点读取结果并交接**：`researcher` 再次调用模型，此时共享消息中已有工具结果。假设模型返回普通回复，既没有新的工具请求，也没有 `FINAL ANSWER`，`route` 返回 `"continue"`；`researcher` 的映射把它送到 `chart_generator`。
+6. **制图节点处理并结束**：`chart_generator` 读取共享消息并调用制图 Agent。如果它请求 `prepare_chart`，流程同样先进入 `call_tool`，再根据 `sender="chart_generator"` 返回制图节点。当 Agent 回复包含 `FINAL ANSWER` 时，`route` 返回 `"finish"`，条件边将流程送到 `END`。`invoke()` 随后返回最终状态，示例读取最后一条消息。
 
 ### Plan-and-Execute 规划与执行
 
