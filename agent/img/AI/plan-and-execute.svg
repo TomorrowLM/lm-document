@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="360" viewBox="0 0 940 360" role="img" aria-labelledby="title desc">
+  <title id="title">Plan-and-Execute 规划与执行流程</title>
+  <desc id="desc">用户目标进入规划节点，再经过执行与重新规划；重新规划选择继续执行剩余步骤或返回最终答案。</desc>
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10z" fill="#52627b"/></marker></defs>
+  <rect width="940" height="360" fill="white"/>
+  <g fill="none" stroke="#52627b" stroke-width="2.5" marker-end="url(#arrow)"><path d="M145 150 H190"/><path d="M335 150 H380"/><path d="M525 150 H570"/><path d="M715 150 H765"/><path d="M642 190 V265 H452 V190"/></g>
+  <g font-family="Segoe UI,Microsoft YaHei,sans-serif" text-anchor="middle" fill="#1e293b">
+    <rect x="25" y="120" width="120" height="60" rx="30" fill="#e5f4ec" stroke="#39815e" stroke-width="2"/><text x="85" y="157" font-size="18">用户目标</text>
+    <rect x="190" y="110" width="145" height="80" rx="10" fill="#f2f4ff" stroke="#6675b7" stroke-width="2"/><text x="262" y="143" font-size="18">规划</text><text x="262" y="169" font-size="14">planner</text>
+    <rect x="380" y="110" width="145" height="80" rx="10" fill="#f2f4ff" stroke="#6675b7" stroke-width="2"/><text x="452" y="143" font-size="18">执行一步</text><text x="452" y="169" font-size="14">agent</text>
+    <rect x="570" y="110" width="145" height="80" rx="10" fill="#f2f4ff" stroke="#6675b7" stroke-width="2"/><text x="642" y="143" font-size="18">重新规划</text><text x="642" y="169" font-size="14">replan</text>
+    <rect x="765" y="120" width="145" height="60" rx="30" fill="#e5f4ec" stroke="#39815e" stroke-width="2"/><text x="837" y="157" font-size="18">返回答案</text>
+    <text x="740" y="110" font-size="14" fill="#52627b">已完成</text><text x="548" y="250" font-size="14" fill="#52627b">还有步骤：更新计划后继续</text>
+    <text x="470" y="324" font-size="14" fill="#52627b">执行结果写入共享状态，重新规划器根据结果决定下一步</text>
+  </g>
+</svg>

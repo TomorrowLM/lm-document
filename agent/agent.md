@@ -4439,7 +4439,7 @@ SQLite 相对路径以运行时的工作目录为准；路径错误时可能创�
 
 参考：[LangChain 工具指南](https://docs.langchain.com/oss/python/langchain/tools)、[`StructuredTool.from_function()` API](https://reference.langchain.com/python/langchain-core/tools/structured/StructuredTool/from_function)、[`BaseTool.handle_tool_error`](https://reference.langchain.com/python/langchain-core/tools/base/BaseTool/handle_tool_error)、[`ChatOpenAI.bind_tools()` API](https://reference.langchain.com/python/langchain-openai/chat_models/base/BaseChatOpenAI/bind_tools)、[Tavily 搜索集成指南](https://docs.langchain.com/oss/python/integrations/tools/tavily_search)。本文基础示例按本项目 `langchain-core 1.6.1`、Pydantic 2 的环境核对；第三方服务结果及兼容性以实际安装版本为准。
 
-## agent
+## Agent
 
 ### Agent 的作用
 
@@ -4457,29 +4457,84 @@ Agent 是一种能够根据用户目标自主决策并执行任务的程序。�
 
 ### `create_agent`（新版）
 
-#### 作用
+#### 底层原理：StateGraph 驱动的执行循环
 
-`create_agent` 是 LangChain **当前推荐**的 Agent 创建 API，基于 `StateGraph` 构建，内置完整的 Agent 执行循环（模型 ↔ 工具），无需额外的 `AgentExecutor`。
+`create_agent` 内部基于 LangGraph 的 `StateGraph` 构建了一个图（Graph），将模型调用、工具执行和路由逻辑组织为自动化的执行循环，无需额外的 `AgentExecutor`。图中只有两个节点和一条条件路由——这也正是 `create_agent` 内部 LangGraph 代码的直接映射：
+
+```mermaid
+graph TD
+    START --> model["model 节点"]
+    model -->|有 tool_calls| tools["tools 节点"]
+    tools --> model
+    model -->|无 tool_calls| END
+```
+
+图中三个核心角色：
+
+| 角色 | 职责 | 对应 StateGraph 概念 |
+|------|------|----------------------|
+| **model 节点** | 调用聊天模型，根据当前消息和工具列表决定是输出回答还是请求调用工具 | `Node`（业务节点） |
+| **tools 节点** | 接收模型发出的工具调用请求，执行对应工具并返回结果消息 | `Node`（执行节点，等价于 LangGraph 原生的 `ToolNode`） |
+| **条件路由** | 根据 model 节点的输出，有 `tool_calls` 时流向 tools → 回到 model，无 `tool_calls` 时结束 | `ConditionalEdge`（条件边） |
+
+用 LangGraph 手写上述流程图对应的代码（`create_agent` 内部等价逻辑）：
+
+```python
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
+
+# 条件路由：模型输出有 tool_calls → tools，否则 → END。
+def should_continue(state):
+    last_msg = state["messages"][-1]
+    return "tools" if last_msg.tool_calls else END
+
+builder = StateGraph(MessagesState)
+
+# 注册两个核心节点。
+builder.add_node("model", call_model)        # model 节点
+builder.add_node("tools", ToolNode(tools))   # tools 节点
+
+# 连接边：START → model，然后按条件分支。
+builder.add_edge(START, "model")
+builder.add_conditional_edges("model", should_continue)
+builder.add_edge("tools", "model")           # tools 完成后回到 model
+
+graph = builder.compile()                    # 生成可执行图
+```
+
+代码与流程图的对应关系：
+
+| 流程图 | 对应代码 |
+|--------|----------|
+| START → model 节点 | `builder.add_edge(START, "model")` |
+| model → 有 tool_calls → tools | `builder.add_conditional_edges("model", should_continue)` 返回 `"tools"` |
+| model → 无 tool_calls → END | `should_continue` 返回 `END` |
+| tools → 回到 model | `builder.add_edge("tools", "model")` |
+
+`create_agent` 把上面这段代码封装在内部，用户一行调用即完成。`create_agent` 还支持通过 `middleware` 参数在节点执行前后插入中间件（`before_agent`、`after_agent` 等 7 种钩子），这些钩子是在上述核心图结构之外的可选包装层。想深入了解图机制，可参考 [LangGraph 章节](#langgraph)。
 
 #### 核心能力
 
-| 特性 | 说明 |
-|------|------|
-| **执行循环** | 内置，`StateGraph` 自动管理模型调用 → 工具执行 → 结果返回的循环 |
-| **中间件（Middleware）** | 7 种钩子：`before_agent`、`after_agent`、`before_model`、`after_model`、`wrap_model_call`、`wrap_tool_call`、`awrap_tool_call` |
-| **结构化输出** | 原生 `response_format`，支持 `ToolStrategy`、`ProviderStrategy`、Pydantic 模型 |
-| **流式处理** | `graph.stream()` 原生支持多种流模式 |
-| **状态持久化** | `checkpointer`（单会话）+ `store`（跨会话） |
-| **中断/恢复** | `interrupt_before` / `interrupt_after` 支持人工审批 |
-| **子图嵌套** | 可作为子图嵌入多 Agent 系统 |
+`create_agent` 的每一项能力都对应图（Graph）的底层机制：
 
-#### 示例
+| 能力 | 说明 | 对应的 StateGraph 机制 |
+|------|------|------------------------|
+| **执行循环** | 模型调用 → 工具执行 → 结果返回，自动循环 | `Node` + `ConditionalEdge` 构成的条件路由循环 |
+| **中间件** | 7 种钩子：`before_agent`、`after_agent`、`before_model`、`after_model`、`wrap_model_call`、`wrap_tool_call`、`awrap_tool_call` | 在节点执行前后插入回调 |
+| **结构化输出** | 原生 `response_format`，支持 `ToolStrategy`、`ProviderStrategy`、Pydantic 模型 | model 节点配置输出 Schema |
+| **流式处理** | 逐步返回各节点的状态更新或模型消息 | `graph.stream()`，支持 `updates`、`values`、`messages` 等模式 |
+| **状态持久化** | `checkpointer`（单会话）+ `store`（跨会话） | 图的检查点机制（checkpointer），每次 superstep 后保存快照 |
+| **中断/恢复** | `interrupt_before` / `interrupt_after` 在指定步骤暂停，等待人工审批后继续 | 图的 `interrupt` 机制，配合 `Command(resume=...)` 恢复 |
+| **子图嵌套** | 可作为子图嵌入多 Agent 系统 | `StateGraph` 的图组合能力 |
+
+#### 基本示例
 
 下面创建 Agent，并分别演示一次完整调用和流式读取执行更新。示例中的 `search_tool`、`calculator_tool`、`MySchema` 和 `...` 是占位写法；运行前需替换为真实工具、Schema 和检查点保存器，不需要的可选参数可以删除。
 
 ```python
 from langchain.agents import create_agent
 
+# 创建 Agent：内部生成 StateGraph，注册 model 和 tools 节点并配置条件路由。
 graph = create_agent(
     model="deepseek:deepseek-chat",
     tools=[search_tool, calculator_tool],
@@ -4521,19 +4576,42 @@ for chunk in graph.stream(inputs, config=config, stream_mode="updates"):
 
 API 参考：[create_agent](https://reference.langchain.com/python/langchain/agents/factory/create_agent)。
 
-#### 执行流程
+#### 输入输出数据结构
 
-```mermaid
-graph TD
-    START --> before_agent["before_agent (可选)"]
-    before_agent --> before_model["before_model (可选)"]
-    before_model --> model["model 节点"]
-    model -->|有 tool_calls| tools["tools 节点"]
-    tools -->|继续循环| before_model
-    model -->|无 tool_calls| after_model["after_model (可选)"]
-    after_model --> after_agent["after_agent (可选)"]
-    after_agent --> END
+`create_agent` 默认使用 `MessagesState`，内部则基于继承自它的 `AgentState`。详尽的 State 定义和输出结构见 [LangGraph 预定义 State](#messagesstate预定义消息状态)——下面是仅与 `create_agent` 调用相关的输入输出要点。
+
+**输入格式**
+
+```python
+# 输入字典，messages 为消息列表。
+inputs = {
+    "messages": [
+        {"role": "user", "content": "今天上海天气怎么样？"}
+    ]
+}
+
+# 如果启用了 checkpointer，可通过 config 指定会话 ID：
+config = {"configurable": {"thread_id": "conversation-1"}}
 ```
+
+`messages` 中的每条消息可以是一个字典（含 `role` 和 `content`），也可以是 LangChain 的消息对象（如 `HumanMessage`、`AIMessage`）。
+
+**输出格式**
+
+`invoke()` 返回的状态字典中，`messages` 包含完整的执行历史，消息类型和顺序见 [MessagesState 输出结构](#messagesstate预定义消息状态)。一次工具调用的典型消息链路：
+
+```
+HumanMessage → AIMessage(tool_calls) → ToolMessage → AIMessage(最终回答)
+```
+
+**获取最终回答**
+
+```python
+# 取最后一条消息的 content 作为最终回答。
+final_answer = result["messages"][-1].content
+```
+
+启用 `checkpointer` 后，同一 `thread_id` 再次调用时，新的 `messages` 会合并到已有历史，实现多轮对话。
 
 ---
 
@@ -7013,12 +7091,69 @@ Reducer 决定节点返回的字段更新如何并入已有状态：
 | 规则 | 更新方式 | 常见用途 |
 | --- | --- | --- |
 | 默认规则 | 新值替换该字段旧值，其他未更新字段保留 | 计数、状态标志、单个结果 |
-| `MessagesState` 的消息规则 | 合并消息更新到 `messages` | 保存对话历史 |
+| 消息规则 | 合并消息更新到 `messages`（详见下方 [MessagesState](#messagesstate预定义消息状态)） | 保存对话历史 |
 | 自定义 reducer | 按应用需要组合新旧值 | 合并多个并行节点的结果 |
 
-`MessagesState` 是 LangGraph 提供的常用消息状态，`messages` 字段带有消息 reducer：新消息会合并进历史，而不是把整份消息列表替换掉。
-
 例如，状态 `{"count": 1, "note": "保留"}` 收到节点更新 `{"count": 2}` 后，变为 `{"count": 2, "note": "保留"}`。多个节点若在同一 superstep（图的一轮执行）并行写入同一字段，默认规则无法合并这些更新，可能触发冲突；此时要为字段配置合适的 reducer。
+
+##### MessagesState（预定义消息状态）
+
+`MessagesState`（`from langgraph.graph import MessagesState`）是 LangGraph 最常用的预定义状态模式，专门用于对话和 Agent 场景。它的定义如下：
+
+```python
+from langgraph.graph import MessagesState
+
+# MessagesState 的等价定义：
+class MessagesState(TypedDict):
+    messages: Annotated[list[AnyMessage], add_messages]
+```
+
+核心特征：
+
+| 特征 | 说明 |
+|------|------|
+| **唯一字段** | `messages`，一个按时间顺序排列的消息列表 |
+| **消息类型** | `HumanMessage`（用户输入）、`AIMessage`（模型回答或工具调用请求）、`ToolMessage`（工具执行结果）等 |
+| **Reducer** | `add_messages`：新消息**追加**到已有历史，不替换整份列表 |
+| **典型用途** | `create_agent` 默认状态、工具调用 Agent、多轮对话 |
+
+一次工具调用场景下 `invoke()` 返回的 `MessagesState` 结构：
+
+```python
+{
+    "messages": [
+        HumanMessage(content="今天上海天气怎么样？"),
+        AIMessage(content="", tool_calls=[{"name": "weather", "args": {"city": "上海"}, "id": "call-1"}]),
+        ToolMessage(content="上海：晴天，25°C", tool_call_id="call-1"),
+        AIMessage(content="上海今天晴天，气温 25°C，适合出行。"),
+    ]
+}
+```
+
+消息序列反映了 Agent 的执行链路：用户输入 → 模型请求工具 → 工具返回结果 → 模型给出最终回答。取 `result["messages"][-1].content` 即为最终回答。
+
+##### AgentState（预定义 Agent 状态）
+
+`AgentState`（`from langgraph.prebuilt import AgentState`）是 `create_agent` 内部使用的状态模式，继承自 `MessagesState` 并扩展了 Agent 执行控制字段：
+
+```python
+from langgraph.prebuilt import AgentState
+
+# AgentState 的等价定义：
+class AgentState(MessagesState):
+    is_last_step: bool        # 是否已是最后一步
+    remaining_steps: int      # 剩余可用步数
+```
+
+核心特征：
+
+| 特征 | 说明 |
+|------|------|
+| **继承** | 完全兼容 `MessagesState`，拥有 `messages` 字段及消息合并规则 |
+| **扩展字段** | `is_last_step`、`remaining_steps`，用于控制 Agent 循环的步数上限 |
+| **典型用途** | `create_agent` 内部默认使用；需要自定义 Agent 循环控制时手动指定 |
+
+如果你用 `create_agent`，不需要手动接触 `AgentState`——它在内部自动使用。如果你手写 `StateGraph` 构建 Agent，通常直接用 `MessagesState` 即可；需要步数限制时再考虑 `AgentState`。
 
 #### StateGraph：用状态模式构建图
 
@@ -7476,17 +7611,138 @@ print(result["messages"][-1].content)
 
 ### Plan-and-Execute 规划与执行
 
-Plan-and-Execute 把复杂请求拆成“先列步骤，再逐步完成，并检查是否还缺内容”。例如整理一份主题报告：规划节点把任务拆成几个部分；执行节点完成当前部分并把结果写入状态；重新规划节点检查已完成内容，决定继续、调整计划或结束。状态通常保存计划、已完成步骤和阶段性结果。
+#### 工作原理与适用场景
 
-```mermaid
-flowchart LR
-    A[生成计划] --> B[执行当前步骤]
-    B --> C[检查结果并调整计划]
-    C -->|还有步骤| B
-    C -->|任务完成| D[结束并返回结果]
+Plan-and-Execute（先规划再执行）适合需要多个相互依赖步骤的任务：先把目标拆成计划，每次执行一个步骤，再根据已有结果决定是否调整剩余计划。比如根据已给出的两年销售额计算增长率并写结论，可以先计算，再根据计算结果整理回答。
+
+![Plan-and-Execute 规划、执行和重新规划流程](img/AI/plan-and-execute.svg)
+
+它是一种应用设计模式，LangGraph 负责按照图执行节点；计划是否合理、步骤是否执行正确以及何时结束，仍取决于节点代码和模型输出。简单的单步任务通常不需要这套循环。
+
+#### 状态与三个执行组件
+
+各节点通过同一份状态交换信息：
+
+| 状态字段 | 作用 | 例子 |
+| --- | --- | --- |
+| `input` | 用户的原始目标 | 根据两年销售额计算增长率并写结论 |
+| `plan` | 当前仍需执行的有序步骤 | `["计算增长率", "根据结果写结论"]` |
+| `past_steps` | 已完成的步骤及结果 | `[("计算增长率", "增长了 25% ")]` |
+| `response` | 最终回答；有值时结束 | `"销售额增长了 25%。"` |
+
+- **规划器 `planner`**：读取 `input`，生成步骤列表并写入 `plan`。
+- **执行节点 `agent`**：取 `plan` 的第一步执行，将“步骤、结果”加入 `past_steps`。实际项目可以把这里换成能够调用搜索等工具的 Agent。
+- **重新规划器 `replan`**：读取目标、当前计划和已完成步骤；若仍需工作，返回更新后的 `plan`，否则返回最终 `response`。条件边根据是否已有 `response` 决定继续还是结束。
+
+下例使用 `Plan` 和 `ReplanResult` 两种结构化输出，分别约束初始计划与重新规划结果；后者用 `response` 和 `plan` 表达“结束”或“继续”。这与用 `Response`、`Plan` 两种类型表示决策的写法作用相同，具体结果仍需要应用校验。
+
+#### 构建并运行规划图
+
+下面用同一个聊天模型分别充当规划器、步骤执行器和重新规划器，突出图的运行机制；它不访问搜索服务。需要安装 `langgraph`、`langchain-openai` 和 `pydantic`，配置 `OPENAI_API_KEY`，并使用支持所选结构化输出方式的模型。模型调用可能产生费用，输出也可能不同。
+
+```python
+import operator
+from typing import Annotated, TypedDict
+
+from langchain_openai import ChatOpenAI
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, Field
+
+
+class PlanExecute(TypedDict, total=False):
+    input: str
+    plan: list[str]
+    # 每次节点只返回新完成的一项，reducer 将其追加到历史。
+    past_steps: Annotated[list[tuple[str, str]], operator.add]
+    response: str
+
+
+class Plan(BaseModel):
+    steps: list[str] = Field(description="按顺序排列、尚待执行的步骤")
+
+
+class ReplanResult(BaseModel):
+    plan: list[str] = Field(description="只包含尚需执行的步骤；完成时为空列表")
+    response: str = Field(description="最终答案；尚未完成时为空字符串")
+
+
+model = ChatOpenAI(model="gpt-4o", temperature=0)
+planner = model.with_structured_output(Plan)
+replanner = model.with_structured_output(ReplanResult)
+
+
+def plan_step(state: PlanExecute):
+    result = planner.invoke([
+        ("system", "把用户目标拆成按顺序执行的简单步骤，只返回计划。"),
+        ("user", state["input"]),
+    ])
+    if not result.steps:
+        raise ValueError("规划器未返回可执行步骤")
+    return {"plan": result.steps}
+
+
+def execute_step(state: PlanExecute):
+    task = state["plan"][0]
+    result = model.invoke([
+        ("system", "根据用户提供的信息和已完成步骤，只执行当前步骤。不要编造数据。"),
+        ("user", f"目标：{state['input']}\n已完成：{state.get('past_steps', [])}\n当前步骤：{task}"),
+    ])
+    return {"past_steps": [(task, result.text)]}
+
+
+def replan_step(state: PlanExecute):
+    result = replanner.invoke([
+        ("system", "根据目标、计划和已完成步骤判断：若可回答，填写 response 并令 plan 为空；"
+                   "否则 response 留空，plan 只保留仍需执行的步骤。"),
+        ("user", f"目标：{state['input']}\n当前计划：{state['plan']}\n已完成：{state['past_steps']}"),
+    ])
+    if result.response:
+        return {"response": result.response}
+    if not result.plan:
+        raise ValueError("重新规划结果既没有答案也没有待执行步骤")
+    return {"plan": result.plan}
+
+
+def should_end(state: PlanExecute):
+    return "finish" if state.get("response") else "continue"
+
+
+builder = StateGraph(PlanExecute)
+builder.add_node("planner", plan_step)
+builder.add_node("agent", execute_step)
+builder.add_node("replan", replan_step)
+builder.add_edge(START, "planner")
+builder.add_edge("planner", "agent")
+builder.add_edge("agent", "replan")
+builder.add_conditional_edges("replan", should_end, {"continue": "agent", "finish": END})
+app = builder.compile()
+
+result = app.invoke(
+    {"input": "2023 年销售额为 80 万元，2024 年为 100 万元。计算增长率并用中文写结论。"},
+    config={"recursion_limit": 20},
+)
+print(result["response"])
 ```
 
-这是一种工作流设计模式，不是 LangGraph 自动保证的固定执行策略；每个节点如何生成、执行和检查计划，仍由应用代码与模型提示词决定。
+按构建顺序使用的关键 API：
+
+1. **`model.with_structured_output(Plan)` / `model.with_structured_output(ReplanResult)`**
+   - **实例调用方法**：传入 Pydantic 模式，返回可调用对象。调用其 `invoke(messages)` 时，模型按指定结构生成结果；本例分别读取 `steps`、`plan` 和 `response`。具体能力取决于模型服务，生成或校验也可能失败。
+2. **`StateGraph(PlanExecute)`**
+   - **创建实例参数**：`PlanExecute` 是图的状态模式。`past_steps` 的 `operator.add` 会合并旧列表和新列表，所以执行节点只返回本轮新增的 `[(task, result)]`；若同时把旧列表再返回，历史会重复。
+3. **`builder.add_node(...)`、`add_edge(...)` 和 `add_conditional_edges(...)`**
+   - **实例调用方法**：分别注册节点、连接固定路径和配置条件分支。`replan` 之后的 `should_end` 返回 `"continue"` 或 `"finish"`，映射到 `agent` 或 `END`。
+4. **`app.invoke(input, config=...)`**
+   - **实例调用方法**：`input` 是包含用户目标的初始状态；`recursion_limit` 限制执行轮数，防止一直循环。返回最终状态，本例读取 `result["response"]`；达到上限会报错，不代表任务成功。
+
+#### 按执行顺序理解流程
+
+1. **生成计划**：输入目标后，`planner` 生成有序步骤并写入 `plan`。
+2. **执行一步**：`agent` 取 `plan[0]`，结合目标和已有结果完成该步骤，将结果追加到 `past_steps`。
+3. **重新规划**：`replan` 读取目标、当前计划和已完成步骤。如果还需工作，就更新 `plan`；如果可以回答，就写入 `response`。
+4. **继续或结束**：`should_end` 检查 `response`。没有最终答案时返回 `agent` 执行新的第一步；有答案时进入 `END`，调用方从最终状态读取 `response`。
+
+重新规划器可能产生重复步骤、错误计算或过早结束；示例的空计划检查只能避免部分错误。实际应用应根据任务验证计划、执行结果和最终答案，并为外部工具处理失败与重试。
 
 整章可以按一条主线回顾：先用 State 定义流程要保存的数据，再用节点实现工作、用边安排顺序和分支；`StateGraph` 把它们组装起来，`compile()` 生成可执行图，`invoke()` 或 `stream()` 执行它。需要跨调用保留状态时再添加 checkpointer 和 `thread_id`；需要人工把关时再添加中断点。
 
