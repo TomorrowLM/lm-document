@@ -745,26 +745,141 @@ sources = sorted(
 
 ### Pydantic
 
-Pydantic 是用于定义、校验和序列化结构化数据的第三方库。虽然它不是 Python 标准库，但常用于处理 JSON 等数据，因此放在本节统一介绍。
+#### Pydantic 的作用与校验流程
 
-- `BaseModel`：Pydantic 提供的**数据模型基类**。继承它并用类型注解声明字段；创建实例时会校验输入，并按配置转换类型。
-- `Field`：Pydantic 提供的**字段配置函数**，用于设置默认值、校验约束和说明信息。`description` 会写入 JSON Schema，可供结构化输出功能参考。
-- `model_dump()`：Pydantic 模型实例提供的**序列化方法**，将字段数据转换为普通 Python 字典。
+Pydantic 用类型注解描述数据结构。继承 `BaseModel` 定义模型后，创建实例时 Pydantic 会解析输入、校验字段类型和约束，并运行自定义校验器。输入有效时得到模型实例；不符合规则时抛出 `ValidationError`。
+
+常见流程是：**定义模型 → 创建实例并校验 → 读取或序列化字段**。它常用于检查 API 请求、配置和模型结构化输出等数据。
+
+#### 定义模型与字段
+
+继承 `BaseModel`，用类型注解声明字段。字段类型说明期望的数据；Pydantic 会尝试把兼容输入转换成对应类型，例如把 ISO 日期字符串转换成 `date`。
+
+```python
+from datetime import date
+from pydantic import BaseModel
+
+
+class Article(BaseModel):
+    title: str
+    published_on: date
+
+
+article = Article(title="Agent 入门", published_on="2026-06-10")
+print(article.title)        # Agent 入门
+print(article.published_on) # datetime.date(2026, 6, 10)
+```
+
+#### Field：默认值、约束和字段说明
+
+`Field(...)` 为字段添加类型之外的配置，例如取值范围、字符串长度、默认值和说明。简单规则优先写在字段声明中，不需要为每个字段都编写自定义校验器。
 
 ```python
 from pydantic import BaseModel, Field
 
 
-class ArticleSummary(BaseModel):
-    title: str = Field(description="文章标题")  # description 会成为 JSON Schema 的字段说明
-    summary: str = Field(description="文章摘要")
+class Task(BaseModel):
+    score: int = Field(ge=0, le=100, description="0 到 100 的评分")
+    status: str = Field(default="draft", description="任务状态")
 
 
-article = ArticleSummary(title="Agent 入门", summary="介绍 Agent 的基本组成。")
-print(article.title)  # Agent 入门
-print(article)  # title='Agent 入门' summary='介绍 Agent 的基本组成。'
-print(article.model_dump())  # {'title': 'Agent 入门', 'summary': '介绍 Agent 的基本组成。'}
+task = Task(score=85)
+print(task.status)  # draft
 ```
+
+`ge` 和 `le` 分别表示大于等于和小于等于；`description` 会进入 JSON Schema，可供文档或结构化输出功能使用。
+
+#### 自定义校验器
+
+当类型和 `Field` 不能表达业务规则时，可以添加校验器。校验器应返回通过校验、要保存的值；发现无效输入时抛出 `ValueError`，Pydantic 会把它整理成 `ValidationError`。
+
+##### `mode`：校验器的运行时机
+
+`mode` 决定自定义校验代码相对于 Pydantic 内部解析和校验的运行位置。这里的“类型解析”是把输入转换成字段声明的类型，例如把日期字符串解析为 `date` 对象。
+
+| `mode` | `field_validator` 的行为 | `model_validator` 的行为 |
+| --- | --- | --- |
+| `"before"` | 接收该字段的原始输入，在类型解析前运行。 | 接收整个模型的原始输入，在字段解析前运行；输入不一定是字典。 |
+| `"after"` | 接收已经完成类型解析和基础校验的字段值；这是字段校验器的默认模式。 | 所有字段解析和校验后运行，方法接收模型实例 `self`，成功时返回 `self`。 |
+| `"plain"` | 自己接管该字段的校验，Pydantic 不再继续按字段类型校验；使用较少。 | 不支持。 |
+| `"wrap"` | 接收一个 `handler`，可以调用它继续 Pydantic 校验，也可以在前后处理或提前返回。 | 通过 `handler` 包裹整个模型校验过程，可控制是否继续及如何处理结果。 |
+
+常见情况优先用 `"after"`：它收到的值已按类型解析，适合做有类型提示的检查；要先清理原始输入时用 `"before"`。`"plain"` 和 `"wrap"` 能控制校验流程，通常留给需要特殊处理的情况。
+
+##### `field_validator`：校验单个字段
+
+`@field_validator("name")` 用于清理或校验指定字段。下面省略 `mode`，使用默认的 `"after"`：校验函数收到的是已经解析为字符串的值。
+
+```python
+from pydantic import BaseModel, field_validator
+
+
+class User(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def name_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("姓名不能为空")
+        return value
+
+
+user = User(name="  林女士  ")
+print(user.name)  # 林女士
+```
+
+##### `model_validator`：校验多个字段
+
+`@model_validator(...)` 用于字段之间的规则，例如开始时间必须早于结束时间。常见的 `mode="after"` 在模型字段都解析并校验后运行，方法通过 `self` 读取字段；校验成功时返回 `self`。
+
+```python
+from datetime import date
+
+from pydantic import BaseModel, model_validator
+
+
+class DateRange(BaseModel):
+    start: date
+    end: date
+
+    @model_validator(mode="after")
+    def end_must_follow_start(self) -> "DateRange":
+        if self.end <= self.start:
+            raise ValueError("结束日期必须晚于开始日期")
+        return self
+
+
+period = DateRange(start="2026-06-10", end="2026-06-12")
+```
+
+若日期顺序不合法，创建 `DateRange` 时会失败。`mode="before"` 可在整个模型解析前检查或整理原始输入；它接收的可能不只是字典，因此处理时要先检查输入类型。
+
+#### 处理校验错误
+
+模型创建或数据解析失败时，Pydantic 抛出 `ValidationError`。应用可以捕获它并向调用方返回合适的提示；不要把包含敏感输入的完整错误信息不加处理地展示给最终用户。
+
+```python
+from pydantic import ValidationError
+
+try:
+    DateRange(start="2026-06-12", end="2026-06-10")
+except ValidationError as error:
+    print(error.errors())  # 结构化错误列表，包含位置、原因等信息
+```
+
+#### 序列化模型数据
+
+`model_dump()` 返回普通 Python 字典；需要 JSON 兼容的数据时传入 `mode="json"`，例如日期会转换为 ISO 格式字符串；`model_dump_json()` 则返回 JSON 字符串。
+
+```python
+print(period.model_dump())             # 日期值仍是 date 对象
+print(period.model_dump(mode="json"))  # 日期值是 ISO 格式字符串
+print(period.model_dump_json())        # JSON 文本
+```
+
+字段校验器和模型校验器适合补充类型与字段约束无法表达的规则。参考：[Pydantic Validators](https://pydantic.dev/docs/validation/latest/concepts/validators/)（Pydantic 2；项目环境核对版本为 2.13.4）。
 
 ### base64
 
@@ -7743,6 +7858,34 @@ print(result["response"])
 4. **继续或结束**：`should_end` 检查 `response`。没有最终答案时返回 `agent` 执行新的第一步；有答案时进入 `END`，调用方从最终状态读取 `response`。
 
 重新规划器可能产生重复步骤、错误计算或过早结束；示例的空计划检查只能避免部分错误。实际应用应根据任务验证计划、执行结果和最终答案，并为外部工具处理失败与重试。
+
+### Agent 与 Loop
+
+Loop（循环）描述图如何重复执行节点，直到满足结束条件；route（路由）根据当前状态选择下一条边。路由负责选择方向，边把流程连回已有节点后，执行才会形成循环。
+
+#### Agent Loop：模型与工具循环
+
+工具调用 Agent 的典型循环是：模型检查消息并决定是否请求工具；有请求时，路由进入工具节点；工具结果写回状态后，流程回到模型。模型没有继续请求工具时，图结束并返回回答。
+
+```text
+模型判断 ──有工具请求──> 工具执行 ──> 模型再次判断
+    └────────无工具请求────────> END
+```
+
+LangChain 的 `create_agent` 提供这个循环的现成封装，调用方传入模型和工具即可使用。它基于 LangGraph 的图执行能力；具体 API 和调用示例见前面的 [`create_agent` 章节](#create_agent新版)。如果需要自定义状态、路由、检查点或人工审批，可以用 LangGraph 显式构建模型节点、工具节点和条件边，相关示例见前面的[工具调用 Agent 路由说明](#路由与执行流程)。
+
+#### 规划循环与 Agent Loop 的关系
+
+Plan-and-Execute 是外层规划循环：规划器生成步骤，执行器完成一步，重新规划器根据结果决定继续还是结束。执行器内部可以直接调用 `create_agent`，也可以是一个 LangGraph 子图；此时它处理当前步骤时可能再运行一层模型与工具循环。
+
+```text
+外层：planner → 执行当前步骤 → replan ──还有步骤──> 执行下一步
+                                      └──已完成──> END
+                       │
+                       └─执行器可使用 create_agent 或 LangGraph Agent Loop
+```
+
+因此，Agent Loop 和 Plan-and-Execute 都是循环，但判断目标不同：前者围绕当前步骤选择工具或回答，后者围绕整个任务安排并检查多个步骤。它们可以单独使用，也可以嵌套组合。
 
 整章可以按一条主线回顾：先用 State 定义流程要保存的数据，再用节点实现工作、用边安排顺序和分支；`StateGraph` 把它们组装起来，`compile()` 生成可执行图，`invoke()` 或 `stream()` 执行它。需要跨调用保留状态时再添加 checkpointer 和 `thread_id`；需要人工把关时再添加中断点。
 
