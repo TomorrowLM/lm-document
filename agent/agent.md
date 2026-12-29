@@ -1628,7 +1628,7 @@ async def task_b():
 
 1. **等待一段时间时**，用 `await asyncio.sleep(...)`，不要用 `time.sleep(...)`。前者挂起当前 Task，让事件循环继续运行其他任务；后者会停住整个事件循环线程。
 2. **等待网络或文件操作时**，优先使用库提供的异步 I/O 接口。操作未完成时，当前 Task 可以暂停，事件循环可继续调度其他任务。
-3. **只能使用同步阻塞接口时**，用 `asyncio.to_thread()` 把函数交给线程执行，避免它占住事件循环线程；调用方式与限制见[多线程与同步](#多线程与同步)中的“asyncio 与线程协作”。
+3. **只能使用同步阻塞接口时**，用 `asyncio.to_thread()` 把函数交给线程执行，避免它占住事件循环线程；调用方式与限制见[进程和线程](#进程和线程)中的“asyncio 与线程协作”。
 
 ### 5. 异步迭代
 
@@ -1941,7 +1941,7 @@ if __name__ == "__main__":
   - **实例调用方法**
     - `future.result(timeout=None)`：等待并取得子进程函数的返回值；函数抛出的异常会在这里重新抛出。超时不会强制停止已经运行的进程任务。
 
-进程池需要把函数和参数传给子进程，因此它们必须能被 pickle 序列化；函数应定义在可导入模块的顶层。使用 `spawn` 的平台还需要主入口保护。若任务主要等待网络或文件 I/O，线程池或原生异步接口通常更合适，避免承担进程启动和数据传递开销。
+进程池需要在进程间传递函数、参数和结果，因此这些对象必须能被 pickle 序列化；函数应定义在可导入模块的顶层。使用 `spawn` 的平台还需要主入口保护。若任务主要等待网络或文件 I/O，线程池或原生异步接口通常更合适，避免承担进程启动和数据传递开销。
 
 ### 线程和进程的同步与通信
 
@@ -2052,7 +2052,7 @@ jobs.put(None)    # 送入退出信号
 worker_thread.join()
 ```
 
-- **`Queue(maxsize=0)`**
+- **`queue.Queue(maxsize=0)`**
   - **创建实例参数**：`maxsize` 是队列容量上限；`0` 表示不设上限。设置正数后，队列满时 `put()` 默认会等待消费者取出任务。
   - **实例调用方法**
     - `jobs.put(item, block=True, timeout=None)`：放入一项；队列已满时默认等待。
@@ -2073,7 +2073,7 @@ worker_thread.join()
 from multiprocessing import Process, Queue
 
 
-def calculate(result_queue: Queue) -> None:
+def calculate(result_queue) -> None:
     result_queue.put(5 * 5)
 
 
@@ -2092,7 +2092,7 @@ if __name__ == "__main__":
 
 #### `Event`：状态通知
 
-`threading.Event` 适合广播一个简单状态，例如“准备好了”或“请停止”。它是一个可等待的布尔标记，不记录发生了多少次通知。`multiprocessing.Event` 提供相似的用法，可在线程或进程需要共享同一通知状态时使用。
+`threading.Event` 适合在线程间广播一个简单状态，例如“准备好了”或“请停止”。它是一个可等待的布尔标记，不记录发生了多少次通知。`multiprocessing.Event` 提供相似的用法，可用于进程间通知。下面的示例使用 `threading.Event`：
 
 ```python
 from threading import Event, Thread
@@ -2112,7 +2112,7 @@ ready.set()
 worker_thread.join()
 ```
 
-- **`Event()`**
+- **`threading.Event()`**
   - **创建实例参数**：不需要参数；初始状态为未设置。
   - **实例调用方法**
     - `ready.set()`：设置标记；之后调用 `wait()` 的线程会继续运行。
@@ -2200,10 +2200,10 @@ asyncio.run(main())
 import subprocess
 import sys
 
-child_code = "value = input()\\nprint(f'received: {value}')"
+child_code = "value = input()\nprint(f'received: {value}')"
 result = subprocess.run(
     [sys.executable, "-c", child_code],  # 参数分开放入列表，不经过 shell
-    input="order-status\\n",
+    input="order-status\n",
     capture_output=True,
     text=True,
     check=True,
@@ -2221,23 +2221,27 @@ print(result.stdout.strip())
   - `timeout`：等待上限，单位为秒；超时会终止并回收子进程，然后抛出 `TimeoutExpired`。
 - 返回的 `CompletedProcess` 可读取 `returncode`、`stdout` 和 `stderr`。若要持续读写长时间运行的子进程，使用 `Popen`，并正确处理标准输入输出管道。
 
-### 选择执行方式与同步工具
+### 选择执行方式
 
-前面已经介绍了线程、线程池、锁、队列、事件和 asyncio 协作。`ProcessPoolExecutor` 是进程池：它把工作交给独立子进程，常用于纯 Python 的 CPU 密集计算。根据任务类型选择时，可以参考下表。
+前面已经解释各执行方式和工具，再按任务特征选择：I/O 工作主要在等待外部结果；CPU 密集工作主要在执行计算；`subprocess` 则用于启动已有的外部程序。
 
-| 工作或问题 | 优先考虑 | 原因 |
+| 目标或问题 | 优先考虑 | 说明 |
 |---|---|---|
 | 网络或数据库库提供异步方法 | 直接 `await` | 等待期间事件循环可以处理其他任务 |
-| 异步函数必须调用同步 I/O 接口 | `asyncio.to_thread()` | 把同步函数交给线程池，避免堵住事件循环 |
+| 异步函数必须调用同步 I/O 接口 | `asyncio.to_thread()` | 将同步函数交给线程池，避免堵住事件循环 |
 | 同步程序要并发执行多项 I/O 工作 | `ThreadPoolExecutor` | 复用有限数量的工作线程，并收集每项结果 |
-| 需要手动管理一个独立的同步工作线程 | `threading.Thread` | 可以显式启动并等待一个线程；大量相似工作优先用线程池 |
-| 纯 Python CPU 密集工作 | `ProcessPoolExecutor` | 多个进程使用独立解释器，可并行计算 |
-| 多个线程读写同一份可变数据 | `threading.Lock` | 保护临界区，避免线程交错破坏数据 |
-| 在线程间传递多个任务 | `queue.Queue` | 线程安全地保存待处理工作 |
-| 通知线程某个状态已发生 | `threading.Event` | 在线程间传递简单的设置/未设置状态 |
-| 多个进程或服务器实例要共享状态 | 数据库、Redis 等进程外存储 | `threading.Lock` 只协调当前进程里的线程 |
+| 需要手动管理一个独立的 I/O 密集同步任务 | `threading.Thread` | 建立一个工作线程；大量相似任务通常用线程池 |
+| 需要手动管理一个独立的 CPU 密集任务或隔离任务 | `multiprocessing.Process` | 建立一个子进程；大量相似任务通常用进程池 |
+| 纯 Python CPU 密集工作需要利用多核 | `ProcessPoolExecutor` | 多个子进程可在不同 CPU 核心并行计算 |
+| 需要启动外部程序并等它结束 | `subprocess.run()` | 可提供标准输入、收集输出并检查退出状态 |
+| 多台机器要分担大规模数据计算 | Hadoop、Hive 或 Spark 等分布式框架 | 由集群调度任务并汇总机器间的计算结果 |
+| 多个线程共享并修改同一份数据 | `threading.Lock` | 保护进程内共享数据的读写 |
+| 在线程间传递任务或结果 | `queue.Queue` | 线程安全的生产者—消费者队列 |
+| 在进程间传递任务或结果 | `multiprocessing.Queue` | 将数据放入进程安全队列传递 |
+| 在线程或进程间通知简单状态 | `threading.Event` 或 `multiprocessing.Event` | 用已设置/未设置状态通知其他执行者 |
+| 多个服务器进程或实例要共享业务状态 | 数据库、Redis 等进程外存储 | 进程内的锁不能协调不同服务器进程 |
 
-### Web 服务中的线程安全
+### Web 服务中的并发问题与排查
 
 #### 常见问题
 
@@ -2293,11 +2297,13 @@ def get_service():
 
 ### 参考资料
 
-本节示例按 Python 3.11 编写；线程 API、线程池、队列和异步锁的限制以对应官方文档为准。
+本节示例按 Python 3.11 编写；线程、进程、子进程、线程池、进程池和队列的行为以对应官方文档为准。
 
 - [Python 3.11：threading](https://docs.python.org/3.11/library/threading.html)
+- [Python 3.11：multiprocessing](https://docs.python.org/release/3.11.11/library/multiprocessing.html)
 - [Python 3.11：concurrent.futures](https://docs.python.org/3.11/library/concurrent.futures.html)
 - [Python 3.11：queue](https://docs.python.org/3.11/library/queue.html)
+- [Python 3.11：subprocess](https://docs.python.org/3.11/library/subprocess.html)
 - [Python 3.11：asyncio 在工作线程中运行同步代码](https://docs.python.org/3.11/library/asyncio-task.html#running-in-threads)
 - [Python 3.11：asyncio 同步原语](https://docs.python.org/3.11/library/asyncio-sync.html)
 - [SQLAlchemy 2.0：AsyncSession 与并发任务](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html#using-asyncsession-with-concurrent-tasks)
