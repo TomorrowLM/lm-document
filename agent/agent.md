@@ -1738,11 +1738,15 @@ source.onmessage = (event) => console.log(event.data);
 - [MDN：使用服务器发送事件](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
 - [sse-starlette 项目文档](https://github.com/sysid/sse-starlette)
 
-## 多线程与同步
+## 进程和线程
 
 程序常要等待网络、文件等外部操作，也可能同时处理多个请求。先分清并发、进程、线程和协程，再选择合适的执行方式；如果多个线程共享并修改数据，还要用同步工具保护它。
 
 ### 并发基础
+
+#### CPU 工作与 I/O 等待
+
+**CPU 密集工作**主要花时间执行计算；**I/O 密集工作**主要花时间等待网络、文件或数据库等外部操作。线程、进程和协程处理这些工作的方式不同，先判断任务在计算还是等待，有助于选择合适的并发方法。
 
 #### 并发与并行：多个任务怎样推进
 
@@ -1773,13 +1777,21 @@ source.onmessage = (event) => console.log(event.data);
 
 #### GIL 对线程有什么影响
 
-GIL是计算机程序设计语言解释器用于同步线程的一种机制，它使得任何时刻仅有一个线程在执行。即便在多核心处理器上，使用 GIL 的解释器也只允许同一时间执行一个线程
+GIL（全局解释器锁）是 CPython 解释器内部的一把锁。本节以常规 CPython 3.11 为例：任一时刻只有一个线程执行 Python 字节码。这样简化了解释器对对象的管理，但也限制了多个线程并行执行纯 Python 计算的能力。
 
-可以说它的初衷是很好的，为了保证线程间的数据安全性；但是随着时代的发展，GIL却成为了python并行计算的最大障碍，但这个时候GIL已经遍布CPython的各个角落，修改它的工作量太大，特别是对这种开源性的语言来说。
+这不代表线程对所有工作都没用：线程等待网络或文件 I/O 时，CPython 会释放 GIL，其他线程可以继续运行；所以线程池常用于并发处理同步 I/O。若希望纯 Python CPU 密集任务利用多个核心并行执行，通常考虑多进程；后文的选择表会总结这种区别。
 
-### 线程：创建与管理
+GIL **不能代替应用层的同步**。它不保证像 `counter += 1` 这样的多步操作不会与其他线程交错；多个线程共享可变数据时，仍要用 `threading.Lock` 等机制保护读写。详见 [Python 3.11 Glossary：GIL](https://docs.python.org/3.11/glossary.html)。
 
-#### 创建和管理一个线程
+下图用时间向下的方式对比单线程、`threading`、`multiprocessing` 和多机器执行：
+
+![单线程、线程、进程与多机器并行方式对比](img/python/concurrency-execution-modes.svg)
+
+图中的线程方式表示一个线程等待 I/O 时，另一个线程可以运行；常规 CPython 3.11 下，多个纯 Python CPU 任务不会因此获得多核并行。
+
+### 多线程：`threading`
+
+#### 创建、启动与等待线程
 
 `threading.Thread` 适合明确需要管理一个工作线程的场景。下面用等待模拟同步网络调用；`time.sleep()` 会阻塞工作线程，但不会阻止主线程在 `join()` 前继续执行。
 
@@ -1817,7 +1829,7 @@ print("工作线程已结束")
     - `worker.join(timeout=None)`：等待线程结束；指定 `timeout` 后最多等待这么久。它始终返回 `None`；要判断是否仍在运行，调用 `worker.is_alive()`。
     - 线程目标函数的返回值不会由 `join()` 返回；目标函数中未处理的异常通常由 `threading.excepthook` 输出，不会通过 `join()` 传给等待者。需要收集结果和异常时，通常用下一节的 `Future`。
 
-#### 使用线程池与 Future
+#### `ThreadPoolExecutor` 与 `Future`
 
 一次要执行很多相似工作时，用 `ThreadPoolExecutor` 管理一组可复用的工作线程，比手动创建大量 `Thread` 更容易限制并发数量。以下示例同时发起三个模拟查询：
 
@@ -1855,9 +1867,85 @@ print(results)
 
 如果某个外部请求卡住，线程池中的工作线程可能长期被占用。给 HTTP、数据库等客户端配置合理的请求超时，并限制同时提交的工作量。
 
-### 线程间同步
+### 多进程：`multiprocessing`
 
-#### 竞态条件与 `Lock`
+线程共享同一进程中的内存；进程有各自的内存空间。多个进程可以在多个 CPU 核心上并行执行纯 Python 计算，但进程之间传递数据需要专门的通信方式。
+
+#### 创建、启动与等待进程
+
+`multiprocessing.Process` 用于启动并管理一个独立进程，接口与 `threading.Thread` 相似。下面的计算函数在子进程中运行；`join()` 等待它结束。
+
+```python
+from multiprocessing import Process
+
+
+def calculate(value: int) -> None:
+    print(value * value)
+
+
+def main() -> None:
+    worker = Process(target=calculate, args=(5,), name="square-worker")
+    worker.start()
+    worker.join()
+    print(f"子进程退出码：{worker.exitcode}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- **`Process(target=..., args=..., kwargs=..., name=...)`**
+  - **创建实例参数**
+    - `target`：子进程启动后调用的函数。
+    - `args`：传给 `target` 的位置参数元组；只有一个参数时仍写成 `(value,)`。
+    - `kwargs`：传给 `target` 的关键字参数字典。
+    - `name`：可选进程名称，便于日志和调试。
+  - **实例调用方法**
+    - `worker.start()`：启动子进程；每个 `Process` 对象只能启动一次。
+    - `worker.join(timeout=None)`：等待子进程结束；指定 `timeout` 后最多等待这么久。它返回 `None`，可结合 `is_alive()` 判断是否仍在运行。
+  - **实例属性**
+    - `worker.exitcode`：退出码；运行中为 `None`，正常结束为 `0`，异常退出时通常为非零值。
+
+`join()` 不会取得目标函数的返回值；需要返回结果时，可以使用进程队列，或用下一节的 `ProcessPoolExecutor`。为兼容 Windows 等使用 `spawn` 启动方式的平台，把入口代码放进 `if __name__ == "__main__":`，并将子进程要调用的函数定义在模块顶层。
+
+#### `ProcessPoolExecutor` 与 `Future`
+
+要把许多相似的 CPU 密集任务分给一组可复用进程，可以用 `ProcessPoolExecutor`。它与线程池的接口相似，但工作由独立进程执行。
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+
+
+def square(value: int) -> int:
+    return value * value
+
+
+def main() -> None:
+    with ProcessPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(square, (1, 2, 3)))
+    print(results)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- **`ProcessPoolExecutor(max_workers=...)`**
+  - **创建实例参数**
+    - `max_workers`：进程池中最多同时工作的进程数；按 CPU 资源和任务规模设置。
+  - **实例调用方法**
+    - `executor.map(fn, iterable)`：为输入中的每一项安排 `fn` 调用，并按输入顺序产出结果；函数抛出的异常会在读取对应结果时抛出。
+    - `executor.submit(fn, *args, **kwargs)`：安排一次函数调用并立即返回 `Future`。
+    - `with ProcessPoolExecutor(...) as executor:`：离开代码块时关闭进程池并等待已提交的工作结束。
+- **`Future`**（由 `submit()` 返回）
+  - **实例调用方法**
+    - `future.result(timeout=None)`：等待并取得子进程函数的返回值；函数抛出的异常会在这里重新抛出。超时不会强制停止已经运行的进程任务。
+
+进程池需要把函数和参数传给子进程，因此它们必须能被 pickle 序列化；函数应定义在可导入模块的顶层。使用 `spawn` 的平台还需要主入口保护。若任务主要等待网络或文件 I/O，线程池或原生异步接口通常更合适，避免承担进程启动和数据传递开销。
+
+### 线程和进程的同步与通信
+
+#### `Lock`：保护共享资源
 
 同一进程的线程能访问同一份可变对象。假设多个线程都执行 `counter += 1`，这实际包含读取、计算和写回；线程可能在这些步骤之间交错，形成**竞态条件**。看到一次运行结果正确，或认为 GIL 会替业务操作自动加锁，都不能证明代码安全。
 
@@ -1896,6 +1984,8 @@ print(counter)  # 4000
 - 一把锁只保护遵守同一加锁规则的代码。只给部分读写加锁，其他代码仍能造成竞态。
 - 临界区尽量短；不要拿着锁等待网络、文件或模型响应，否则其他线程也会一直等。
 
+这里的 `threading.Lock` 保护同一进程中线程共享的数据。不同进程的普通变量彼此独立；只有通过共享内存等方式共享状态时，才需要考虑 `multiprocessing.Lock`。若只是传递任务或结果，优先使用队列，通常更容易理解和维护。
+
 #### `RLock`、死锁与锁的边界
 
 `RLock` 是可重入锁：同一线程已经持有它时，可以再次获取；普通 `Lock` 不允许同一线程在未释放前再次获取。只有嵌套调用确实会重复获取同一把锁时，才需要 `RLock`。
@@ -1931,9 +2021,9 @@ update_conversation()
 - `RLock` 只解决同一线程重复获取同一把锁的问题，不能解决线程之间互相等待。
 - 锁只在当前进程中协调线程；多个 Web Worker 进程各自有独立的锁和内存。
 
-#### 用 `Queue` 和 `Event` 协调线程
+#### `Queue`：生产者与消费者
 
-共享可变列表要求自己设计加锁规则。生产者线程把工作交给消费者线程时，`queue.Queue` 会替双方处理线程安全的入队和出队，通常更简单。
+队列让生产者放入任务、让消费者取出任务，避免双方直接操作同一份可变列表。`queue.Queue` 用于同一进程中的线程；`multiprocessing.Queue` 用于进程间传递数据。
 
 ```python
 from queue import Queue
@@ -1970,7 +2060,39 @@ worker_thread.join()
     - `jobs.task_done()`：标记最近一次 `get()` 取出的任务已处理；每次 `get()` 都应对应一次调用，包括示例中的退出信号。
     - `jobs.join()`：等待所有已入队任务都被标记完成；若消费者忘记调用 `task_done()`，这里会一直等待。
 
-`threading.Event` 适合广播一个简单状态，例如“准备好了”或“请停止”。它是一个可等待的布尔标记，不记录发生了多少次通知。
+线程队列和进程队列的作用相似，但适用范围不同：
+
+| 队列 | 适用范围 | 完成通知 |
+|---|---|---|
+| `queue.Queue` | 同一进程中的线程 | 支持 `task_done()` 和 `join()` 跟踪任务完成 |
+| `multiprocessing.Queue` | 不同进程之间 | 可用 `put()` 和 `get()` 传递可序列化的数据；没有 `task_done()` 和 `join()` |
+
+下面让子进程通过 `multiprocessing.Queue` 把结果送回主进程：
+
+```python
+from multiprocessing import Process, Queue
+
+
+def calculate(result_queue: Queue) -> None:
+    result_queue.put(5 * 5)
+
+
+def main() -> None:
+    results = Queue()
+    worker = Process(target=calculate, args=(results,))
+    worker.start()
+    result = results.get()  # 等待子进程发送结果
+    worker.join()
+    print(result)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+#### `Event`：状态通知
+
+`threading.Event` 适合广播一个简单状态，例如“准备好了”或“请停止”。它是一个可等待的布尔标记，不记录发生了多少次通知。`multiprocessing.Event` 提供相似的用法，可在线程或进程需要共享同一通知状态时使用。
 
 ```python
 from threading import Event, Thread
@@ -1998,7 +2120,7 @@ worker_thread.join()
     - `ready.is_set()`：读取当前标记状态。
     - `ready.clear()`：清除标记，让后续等待重新阻塞。
 
-### 异步与线程协作
+### asyncio 与线程协作
 
 异步任务通常由事件循环调度；线程由操作系统调度。两者协作时要明确边界：`asyncio.to_thread()` 从协程中把同步函数交给线程池，`asyncio.Lock` 则保护同一事件循环中的协程任务，不用于协调操作系统线程。
 
@@ -2069,6 +2191,35 @@ asyncio.run(main())
     - `async with lock:`：等待获取异步锁，离开代码块时释放；适合保护同一事件循环中的共享状态。
     - `await lock.acquire()` 和 `lock.release()`：手动管理获取和释放时使用；通常优先用 `async with`。
     - `asyncio.Lock` 不是线程安全的；不要用它协调不同操作系统线程。Python 3.11 中它也没有 `timeout` 参数，需要超时控制时可用 `asyncio.wait_for()` 包住等待操作。
+
+### 启动外部程序：`subprocess`
+
+当 Python 需要运行另一个程序，并读取它的输出或向它提供输入时，可以用 `subprocess`。命令执行完就返回时，优先用 `subprocess.run()`；需要长期运行或分阶段交互时，再用 `Popen`。
+
+```python
+import subprocess
+import sys
+
+child_code = "value = input()\\nprint(f'received: {value}')"
+result = subprocess.run(
+    [sys.executable, "-c", child_code],  # 参数分开放入列表，不经过 shell
+    input="order-status\\n",
+    capture_output=True,
+    text=True,
+    check=True,
+    timeout=5,
+)
+print(result.stdout.strip())
+```
+
+- `subprocess.run(args, input=..., capture_output=..., text=..., check=..., timeout=...)`：启动外部程序并等待结束，返回 `CompletedProcess`。
+  - `args`：程序及其参数；传入列表可避免自己拼接命令行。默认 `shell=False`。
+  - `input`：传给子进程标准输入的数据；`text=True` 时可以传字符串。
+  - `capture_output=True`：收集标准输出和标准错误；与它同时使用时，不要再传 `stdout` 或 `stderr`。
+  - `text=True`：让输入和输出按文本处理；否则通常是字节数据。
+  - `check=True`：子进程以非零状态退出时抛出 `CalledProcessError`。
+  - `timeout`：等待上限，单位为秒；超时会终止并回收子进程，然后抛出 `TimeoutExpired`。
+- 返回的 `CompletedProcess` 可读取 `returncode`、`stdout` 和 `stderr`。若要持续读写长时间运行的子进程，使用 `Popen`，并正确处理标准输入输出管道。
 
 ### 选择执行方式与同步工具
 

@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1508" height="584" viewBox="0 0 1508 584" role="img" aria-labelledby="title desc">
+  <title id="title">串行、线程、进程与多机器并行方式对比</title>
+  <desc id="desc">时间由上向下。单线程依次执行 CPU 计算和 I/O 等待；多线程可让一个线程的 I/O 等待与另一个线程的运行交错；多进程可让 CPU 密集任务在多个核心并行；分布式框架把任务分给多台机器。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 Z" fill="#78869b"/>
+    </marker>
+    <style>
+      .card { fill: #ffffff; stroke: #d9e1ec; stroke-width: 1.5; }
+      .method { fill: #bd563d; }
+      .kind { fill: #4f69b4; }
+      .cpu { fill: #f4dfd6; stroke: #d8795d; stroke-width: 1.5; }
+      .io { fill: #e0e8f7; stroke: #6e87c6; stroke-width: 1.5; }
+      .connector { stroke: #78869b; stroke-width: 2; marker-end: url(#arrow); }
+      .label { font: 600 17px 'Segoe UI', 'Microsoft YaHei', sans-serif; fill: #263449; }
+      .body { font: 15px 'Segoe UI', 'Microsoft YaHei', sans-serif; fill: #334155; }
+      .small { font: 13px 'Segoe UI', 'Microsoft YaHei', sans-serif; fill: #526176; }
+      .white { font: 600 20px 'Segoe UI', 'Microsoft YaHei', sans-serif; fill: #ffffff; }
+      .badge { font: 600 18px 'Segoe UI', 'Microsoft YaHei', sans-serif; fill: #ffffff; }
+      .lane { font: 600 14px 'Segoe UI', 'Microsoft YaHei', sans-serif; fill: #40506a; }
+    </style>
+  </defs>
+
+  <rect width="1508" height="584" fill="#f5f7fb"/>
+
+  <!-- Single-threaded serial execution -->
+  <g>
+    <rect class="card" x="32" y="24" width="346" height="536" rx="14"/>
+    <rect class="method" x="52" y="42" width="306" height="46" rx="8"/>
+    <text class="white" x="205" y="72" text-anchor="middle">不改造的程序</text>
+    <rect class="kind" x="82" y="104" width="246" height="38" rx="7"/>
+    <text class="badge" x="205" y="130" text-anchor="middle">单线程串行</text>
+    <text class="small" x="205" y="166" text-anchor="middle">同一执行流，时间向下</text>
+    <line class="connector" x1="205" y1="202" x2="205" y2="220"/>
+    <rect class="cpu" x="80" y="224" width="250" height="52" rx="8"/>
+    <text class="label" x="205" y="256" text-anchor="middle">CPU 计算</text>
+    <line class="connector" x1="205" y1="278" x2="205" y2="296"/>
+    <rect class="io" x="80" y="300" width="250" height="58" rx="8"/>
+    <text class="label" x="205" y="335" text-anchor="middle">I/O 等待</text>
+    <line class="connector" x1="205" y1="360" x2="205" y2="378"/>
+    <rect class="cpu" x="80" y="382" width="250" height="52" rx="8"/>
+    <text class="label" x="205" y="414" text-anchor="middle">CPU 计算</text>
+    <line class="connector" x1="205" y1="436" x2="205" y2="454"/>
+    <rect class="io" x="80" y="458" width="250" height="52" rx="8"/>
+    <text class="label" x="205" y="490" text-anchor="middle">I/O 等待</text>
+    <text class="small" x="205" y="536" text-anchor="middle">等待结束后才继续下一步</text>
+  </g>
+
+  <!-- Threads: overlap I/O wait and another thread's CPU work -->
+  <g>
+    <rect class="card" x="400" y="24" width="346" height="536" rx="14"/>
+    <rect class="method" x="420" y="42" width="306" height="46" rx="8"/>
+    <text class="white" x="573" y="72" text-anchor="middle">threading</text>
+    <rect class="kind" x="450" y="104" width="246" height="38" rx="7"/>
+    <text class="badge" x="573" y="130" text-anchor="middle">多线程并发</text>
+    <text class="small" x="573" y="166" text-anchor="middle">I/O 等待时，另一线程可运行</text>
+    <text class="lane" x="493" y="198" text-anchor="middle">线程 A</text>
+    <text class="lane" x="653" y="198" text-anchor="middle">线程 B</text>
+    <line class="connector" x1="493" y1="208" x2="493" y2="222"/>
+    <line class="connector" x1="653" y1="208" x2="653" y2="222"/>
+    <rect class="cpu" x="434" y="226" width="118" height="102" rx="8"/>
+    <text class="label" x="493" y="270" text-anchor="middle">CPU</text>
+    <text class="body" x="493" y="296" text-anchor="middle">计算</text>
+    <rect class="io" x="594" y="226" width="118" height="142" rx="8"/>
+    <text class="label" x="653" y="284" text-anchor="middle">I/O</text>
+    <text class="body" x="653" y="310" text-anchor="middle">等待</text>
+    <text class="small" x="653" y="342" text-anchor="middle">GIL 暂时释放</text>
+    <line class="connector" x1="493" y1="330" x2="493" y2="388"/>
+    <line class="connector" x1="653" y1="370" x2="653" y2="388"/>
+    <rect class="cpu" x="434" y="392" width="118" height="58" rx="8"/>
+    <text class="body" x="493" y="427" text-anchor="middle">继续运行</text>
+    <rect class="cpu" x="594" y="392" width="118" height="58" rx="8"/>
+    <text class="body" x="653" y="427" text-anchor="middle">处理结果</text>
+    <text class="small" x="573" y="488" text-anchor="middle">纯 Python CPU 线程不因此并行</text>
+    <text class="small" x="573" y="512" text-anchor="middle">GIL 限制同一时刻执行字节码的线程数</text>
+  </g>
+
+  <!-- Multiple processes on multiple CPU cores -->
+  <g>
+    <rect class="card" x="768" y="24" width="346" height="536" rx="14"/>
+    <rect class="method" x="788" y="42" width="306" height="46" rx="8"/>
+    <text class="white" x="941" y="72" text-anchor="middle">multiprocessing</text>
+    <rect class="kind" x="818" y="104" width="246" height="38" rx="7"/>
+    <text class="badge" x="941" y="130" text-anchor="middle">多 CPU 并行</text>
+    <text class="small" x="941" y="166" text-anchor="middle">不同进程可同时使用多个核心</text>
+    <text class="lane" x="861" y="198" text-anchor="middle">进程 A · CPU 1</text>
+    <text class="lane" x="1021" y="198" text-anchor="middle">进程 B · CPU 2</text>
+    <line class="connector" x1="861" y1="208" x2="861" y2="222"/>
+    <line class="connector" x1="1021" y1="208" x2="1021" y2="222"/>
+    <rect class="cpu" x="802" y="226" width="118" height="86" rx="8"/>
+    <rect class="cpu" x="962" y="226" width="118" height="86" rx="8"/>
+    <text class="label" x="861" y="276" text-anchor="middle">CPU 计算</text>
+    <text class="label" x="1021" y="276" text-anchor="middle">CPU 计算</text>
+    <line class="connector" x1="861" y1="314" x2="861" y2="348"/>
+    <line class="connector" x1="1021" y1="314" x2="1021" y2="348"/>
+    <rect class="cpu" x="802" y="352" width="118" height="86" rx="8"/>
+    <rect class="cpu" x="962" y="352" width="118" height="86" rx="8"/>
+    <text class="label" x="861" y="402" text-anchor="middle">继续计算</text>
+    <text class="label" x="1021" y="402" text-anchor="middle">继续计算</text>
+    <text class="small" x="941" y="478" text-anchor="middle">适合需要多个核心的 CPU 密集任务</text>
+    <text class="small" x="941" y="502" text-anchor="middle">各进程有独立内存空间</text>
+  </g>
+
+  <!-- Distributed work across multiple machines -->
+  <g>
+    <rect class="card" x="1136" y="24" width="340" height="536" rx="14"/>
+    <rect class="method" x="1156" y="42" width="300" height="46" rx="8"/>
+    <text class="white" x="1306" y="72" text-anchor="middle">Hadoop / Hive / Spark</text>
+    <rect class="kind" x="1186" y="104" width="240" height="38" rx="7"/>
+    <text class="badge" x="1306" y="130" text-anchor="middle">多机器并行</text>
+    <text class="small" x="1306" y="166" text-anchor="middle">任务分片后分配给不同机器</text>
+    <text class="lane" x="1200" y="198" text-anchor="middle">机器 1</text>
+    <text class="lane" x="1306" y="198" text-anchor="middle">机器 2</text>
+    <text class="lane" x="1412" y="198" text-anchor="middle">机器 N</text>
+    <line class="connector" x1="1200" y1="208" x2="1200" y2="222"/>
+    <line class="connector" x1="1306" y1="208" x2="1306" y2="222"/>
+    <line class="connector" x1="1412" y1="208" x2="1412" y2="222"/>
+    <rect class="cpu" x="1162" y="226" width="76" height="72" rx="8"/>
+    <rect class="cpu" x="1268" y="226" width="76" height="72" rx="8"/>
+    <rect class="cpu" x="1374" y="226" width="76" height="72" rx="8"/>
+    <text class="body" x="1200" y="268" text-anchor="middle">分片 A</text>
+    <text class="body" x="1306" y="268" text-anchor="middle">分片 B</text>
+    <text class="body" x="1412" y="268" text-anchor="middle">分片 N</text>
+    <line class="connector" x1="1200" y1="300" x2="1200" y2="332"/>
+    <line class="connector" x1="1306" y1="300" x2="1306" y2="332"/>
+    <line class="connector" x1="1412" y1="300" x2="1412" y2="332"/>
+    <rect class="cpu" x="1162" y="336" width="76" height="72" rx="8"/>
+    <rect class="cpu" x="1268" y="336" width="76" height="72" rx="8"/>
+    <rect class="cpu" x="1374" y="336" width="76" height="72" rx="8"/>
+    <text class="body" x="1200" y="378" text-anchor="middle">并行算</text>
+    <text class="body" x="1306" y="378" text-anchor="middle">并行算</text>
+    <text class="body" x="1412" y="378" text-anchor="middle">并行算</text>
+    <line x1="1200" y1="416" x2="1200" y2="430" stroke="#78869b" stroke-width="2"/>
+    <line x1="1306" y1="416" x2="1306" y2="430" stroke="#78869b" stroke-width="2"/>
+    <line x1="1412" y1="416" x2="1412" y2="430" stroke="#78869b" stroke-width="2"/>
+    <line x1="1200" y1="430" x2="1412" y2="430" stroke="#78869b" stroke-width="2"/>
+    <line x1="1306" y1="430" x2="1306" y2="440" class="connector"/>
+    <rect x="1242" y="444" width="128" height="40" rx="8" fill="#edf1f7" stroke="#b9c5d6"/>
+    <text class="body" x="1306" y="470" text-anchor="middle">汇总结果</text>
+    <text class="small" x="1306" y="518" text-anchor="middle">需要集群调度与机器间通信</text>
+  </g>
+
+  <g transform="translate(54 548)">
+    <rect class="cpu" x="0" y="0" width="16" height="16" rx="3"/>
+    <text class="small" x="24" y="13">CPU 计算</text>
+    <rect class="io" x="126" y="0" width="16" height="16" rx="3"/>
+    <text class="small" x="150" y="13">I/O 等待</text>
+    <text class="small" x="315" y="13">时间由上向下</text>
+  </g>
+</svg>
