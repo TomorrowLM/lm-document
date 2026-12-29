@@ -3752,24 +3752,293 @@ print(answer)
 
 ## Runnable 与 LCEL
 
-本节以 LangChain 官方 Python API 参考中的 `langchain-core 1.8.4` 为基准；模型调用示例还需要相应的模型集成包和服务配置。
+本节以项目环境中的 `langchain-core 1.7.7`、Pydantic 2 为例。除模型示例外，代码只需安装 `langchain-core` 和 `pydantic`；模型示例还需安装对应集成包、配置 API Key，并选择可用的模型。
 
-### 1. 概念与关系
+### 1. 认识 Runnable 与 LCEL
 
-LangChain 中，提示模板、聊天模型和输出解析器等组件各自完成一项任务。`Runnable` 提供统一的调用方式，LCEL 则描述如何将这些组件组合起来。
+#### 1.1 Runnable 是什么
 
-| 概念 | 含义 | 示例 |
+`Runnable` 是 LangChain 的统一执行接口。提示模板、聊天模型、输出解析器等组件实现该接口后，可以使用 `invoke()`、`batch()` 等一致的方法调用。调用形式一致，不表示所有组件都接受相同输入或返回相同结果：提示模板通常接收字典，聊天模型则可以接收消息。
+
+#### 1.2 LCEL 和链是什么
+
+LCEL（LangChain Expression Language）是组合 Runnable 的方式。多个处理步骤连接起来形成一条链（Chain），组合后的链本身也是 Runnable，可以像单个组件一样调用。
+
+例如，翻译链可以将提示模板、模型和解析器按顺序连接：
+
+```text
+输入字典 → 提示模板 → 聊天模型 → 输出解析器 → 翻译文本
+```
+
+每一步接收前一步的结果。第 4 节会用完整示例说明如何组合和调用；先了解数据和调用方式，有助于理解整条链。
+
+### 2. Runnable 的输入与输出
+
+#### 2.1 常见组件的输入输出
+
+| 组件 | 常见输入 | 常见输出 |
 | --- | --- | --- |
-| `Runnable` | LangChain 的统一执行接口，实现该接口的组件可以通过一致的方法调用 | 使用 `invoke` 处理单次输入，或使用 `batch`、`stream` |
-| LCEL | LangChain Expression Language，LangChain 表达式语言，用于声明组件的组合方式 | 使用 `|` 将组件依次连接 |
+| 提示模板 | 包含模板变量的字典 | `PromptValue`，包含格式化后的提示 |
+| 聊天模型 | 字符串、消息列表或 `PromptValue` | `AIMessage`，包含模型回复 |
+| LLM | 字符串、消息列表或 `PromptValue` | 字符串 |
+| 输出解析器 | 模型输出 | 字符串、字典等，取决于解析器 |
+| 检索器 | 查询字符串 | `Document` 列表 |
+| 工具 | 字符串或符合工具参数结构的字典 | 取决于工具 |
 
-例如，`prompt | model | parser` 组成一条链：提示模板生成提示，模型根据提示生成响应，解析器再处理响应。前一个组件的输出会传给下一个组件，因此相邻组件的输入和输出需要兼容；调用方式统一，并不代表各组件接受相同的数据类型。
+表中是常见情况，具体以组件的输入要求为准。组合时要确认上一步的输出能作为下一步的输入；例如不能直接把文档列表当作只接受字符串的函数参数。
 
-组合后的链本身也是 `Runnable`。调用 `chain.invoke(输入)` 时，输入依次经过各组件，最终返回最后一个组件的输出；也可以根据需要调用 `batch` 或 `stream`。这些方法的具体行为和适用条件见后文“Runnable 调用方法”。
+#### 2.2 用 Pydantic 定义输入输出类型
 
-#### 案例
+当输入或输出包含明确的字段时，可以用 Pydantic 的 `BaseModel` 定义数据结构：模型类描述字段及类型，创建模型实例时 Pydantic 会根据字段定义处理和验证数据。
 
-下面以翻译为例：提示模板生成提示，模型生成回复，输出解析器提取文本。
+下面定义输入模型 `TextInput` 和输出模型 `NormalizedText`，再用它们标注函数的参数和返回值：
+
+```python
+from langchain_core.runnables import RunnableLambda
+from pydantic import BaseModel
+
+
+class TextInput(BaseModel):
+    text: str  # 输入包含必填的字符串字段 text
+
+
+class NormalizedText(BaseModel):
+    value: str  # 输出包含必填的字符串字段 value
+
+
+def normalize_text(data: TextInput) -> NormalizedText:
+    return NormalizedText(value=data.text.strip().lower())
+
+
+runnable = RunnableLambda(normalize_text, name="normalize_text")
+input_data = TextInput(text=" HELLO ")  # 构造输入模型时进行字段验证
+result = runnable.invoke(input_data)
+print(result)        # value='hello'
+print(result.value)  # hello
+```
+
+- **`TextInput` 和 `NormalizedText`**
+  - **创建实例参数**：`TextInput(text=...)` 接收输入字段；`NormalizedText(value=...)` 接收输出字段。两者的字段都是必填字符串；数据不符合要求时，构造模型会产生验证错误。
+  - **实例属性**：`input_data.text` 读取输入文本，`result.value` 读取处理后的文本。
+- **`RunnableLambda`**
+  - **创建实例参数**：`normalize_text` 是处理函数；它的参数注解为 `TextInput`，返回值注解为 `NormalizedText`。`name` 是可选的步骤名称。
+  - **实例调用方法**：`runnable.invoke(input_data)` 将 `TextInput` 实例传给函数，返回函数创建的 `NormalizedText` 实例。
+
+数据流是：构造并验证输入模型 → 调用 Runnable → 函数构造输出模型。**类型注解本身不会让 `invoke()` 自动把字典转换为 `TextInput`，也不会自动验证函数返回值**；这里的校验发生在 `TextInput(...)` 和 `NormalizedText(...)` 构造时。已有字典可先通过 `TextInput.model_validate(data)` 验证并转换为模型实例。
+
+#### 2.3 查看输入输出结构
+
+`input_schema` 和 `output_schema` 是 Runnable 提供的 Pydantic 模型类，分别描述输入和输出结构。它们有助于查看组件预期的数据；读取 Schema 不会执行 Runnable，也不会保证后续每次 `invoke()` 自动验证输入。类型注解不明确时，推断出的 Schema 可能较宽泛。
+
+接着上一节的代码，查看 `runnable` 根据 `normalize_text` 的类型注解推断出的结构：
+
+```python
+print(runnable.input_schema.model_json_schema())
+print(runnable.output_schema.model_json_schema())
+```
+
+示例输出（为便于阅读，字典按行展开）：
+
+```text
+{'properties': {'text': {'title': 'Text', 'type': 'string'}},
+ 'required': ['text'], 'title': 'TextInput', 'type': 'object'}
+{'properties': {'value': {'title': 'Value', 'type': 'string'}},
+ 'required': ['value'], 'title': 'NormalizedText', 'type': 'object'}
+```
+
+两项输出分别描述输入和输出结构。`properties` 列出字段及其类型，`required` 列出必填字段；本例的 `text` 和 `value` 都是必填字符串。不同版本的 Schema 格式可能略有差异。
+
+- **`RunnableLambda`**
+  - **创建实例参数**
+    - `normalize_text`：处理输入并返回结果的函数；本例的注解声明输入、输出类型。
+    - `name`：可选的名称，用于识别运行步骤。
+  - **实例调用方法**
+    - `runnable.invoke(input)`：传入 `TextInput` 实例，返回函数产生的 `NormalizedText` 实例。
+  - **实例属性**
+    - `runnable.input_schema`：输入模型类，本例为 `TextInput`。
+    - `runnable.output_schema`：输出模型类，本例为 `NormalizedText`。
+
+示例中的 `model_json_schema()` 是 Pydantic v2 模型类的方法，返回描述字段及类型的 JSON Schema 字典。示例通过构造 `TextInput` 进行 Pydantic 校验，而不是依赖 `invoke()` 自动校验。
+
+### 3. Runnable 的调用方式
+
+#### 3.1 调用方法概览
+
+| 目标 | 同步方法 | 异步方法 | 返回方式 |
+| --- | --- | --- | --- |
+| 处理一个输入 | `invoke()` | `ainvoke()` | 一个完整结果 |
+| 分别处理多个输入 | `batch()` | `abatch()` | 与输入顺序对应的结果列表 |
+| 逐块接收输出 | `stream()` | `astream()` | 同步迭代器或异步迭代器 |
+
+同步调用会等待结果；异步方法在协程中使用 `await` 或 `async for`。异步有利于协调 I/O 等待，但不保证单次调用更快，也不保证所有组件都有原生异步实现。
+
+#### 3.2 单次调用：`invoke` 与 `ainvoke`
+
+一个输入需要得到一个完整结果时使用单次调用。下面的同步和异步调用处理同一个字符串，无需模型服务：
+
+```python
+import asyncio
+from langchain_core.runnables import RunnableLambda
+
+
+def normalize_text(text: str) -> str:
+    return text.strip().lower()
+
+
+normalizer = RunnableLambda(normalize_text)
+print(normalizer.invoke(" HELLO "))  # hello
+
+
+async def main() -> None:
+    result = await normalizer.ainvoke(" WORLD ")
+    print(result)  # world
+
+
+asyncio.run(main())
+```
+
+- **`RunnableLambda`**
+  - **创建实例参数**：`normalize_text` 是接收字符串并返回字符串的函数。
+  - **实例调用方法**
+    - `normalizer.invoke(input, config=None)`：同步处理一个输入，返回函数结果；本例的 `input` 是字符串，返回值也是字符串。
+    - `await normalizer.ainvoke(input, config=None)`：异步调用并返回完整结果；需要在协程中等待。
+
+`config` 用于传入运行配置，见第 6 节。对于只实现了同步逻辑的 Runnable，默认异步实现可能把同步调用交给线程执行；是否原生异步取决于具体组件。
+
+#### 3.3 批量调用：`batch` 与 `abatch`
+
+要分别处理多份输入时，可以批量调用同一个 Runnable。返回列表的顺序与输入一致，不代表各任务一定按该顺序完成。
+
+```python
+import asyncio
+from langchain_core.runnables import RunnableLambda
+
+
+def normalize_text(text: str) -> str:
+    return text.strip().lower()
+
+
+normalizer = RunnableLambda(normalize_text)
+inputs = [" HELLO ", " WORLD "]
+print(normalizer.batch(inputs, config={"max_concurrency": 2}))
+# ['hello', 'world']
+
+
+async def main() -> None:
+    results = await normalizer.abatch(inputs, config={"max_concurrency": 2})
+    print(results)  # ['hello', 'world']
+
+
+asyncio.run(main())
+```
+
+- **`RunnableLambda`**
+  - **创建实例参数**：`normalize_text` 定义每一项输入的处理逻辑。
+  - **实例调用方法**
+    - `normalizer.batch(inputs, config=None, return_exceptions=False)`：接收输入列表，同步返回结果列表。
+    - `await normalizer.abatch(inputs, config=None, return_exceptions=False)`：异步处理输入列表，返回结构与 `batch()` 对应。
+    - `config={"max_concurrency": 2}`：限制该调用的并发量；值应根据服务容量选择。它不是跨请求、跨进程的全局限流器。
+    - `return_exceptions=False` 时异常会抛出；设为 `True` 时，失败项的异常对象会放在对应位置，调用方需要检查结果。
+
+`Runnable` 的默认 `batch()` 使用线程池运行 `invoke()`，默认 `abatch()` 并发等待 `ainvoke()`；子类可以覆盖这些实现，例如使用服务方提供的批量接口。批量处理多份输入与第 4 节对同一输入运行多个分支的 `RunnableParallel` 不同。
+
+#### 3.4 流式调用：`stream` 与 `astream`
+
+需要边生成边展示时，可以使用流式调用。流式结果由多个**数据块**组成：同步方法返回可用 `for` 遍历的迭代器，异步方法返回可用 `async for` 遍历的异步迭代器。各块的类型和内容取决于组件。
+
+以下示例需要 `langchain-openai`、`OPENAI_API_KEY` 和账号可用的模型；调用模型服务可能产生费用：
+
+```python
+import asyncio
+from langchain_openai import ChatOpenAI
+
+model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+for chunk in model.stream("用一句话介绍 Python。"):
+    print(chunk.text, end="", flush=True)
+print()
+
+
+async def main() -> None:
+    async for chunk in model.astream("用一句话介绍 LangChain。"):
+        print(chunk.text, end="", flush=True)
+    print()
+
+
+asyncio.run(main())
+```
+
+- **`ChatOpenAI`**
+  - **创建实例参数**：`model` 是使用的模型名；`temperature` 控制生成随机性，示例使用 `0`。
+  - **实例调用方法**
+    - `model.stream(input)`：接收模型输入，返回同步迭代器；逐次读取聊天消息块 `AIMessageChunk`。
+    - `model.astream(input)`：接收模型输入，返回异步迭代器；使用 `async for` 读取消息块。
+
+本例的 `chunk.text` 是消息块中的文本。`invoke()` / `ainvoke()` 等待完整结果，流式方法允许逐块消费；但不是所有组件或链都能逐块输出。基类默认 `stream()` 可以退化为一次 `invoke()`，只有底层组件及整条链支持流式传递时，才可能持续收到中间块。
+
+#### 3.5 观察执行过程
+
+前面的 `stream()` 和 `astream()` 用来读取处理结果。调试时，有时还需要知道**哪个步骤开始了、产生了输出或结束了**，例如一条链运行缓慢时，想查看它执行到了哪里。这时可以使用 `astream_events()` 读取执行事件。
+
+**事件**可以理解为一次执行过程中发生的事情，每个事件都包含事件类型、步骤名称等信息。例如：
+
+| 事件类型 | 含义 |
+| --- | --- |
+| `on_chain_start` | 步骤开始执行 |
+| `on_chain_stream` | 步骤产生了一块输出 |
+| `on_chain_end` | 步骤执行结束 |
+
+##### 使用 `astream_events()` 查看事件
+
+下面创建一个去除字符串首尾空格的 Runnable，执行时逐个打印事件类型和步骤名称。不需要模型服务：
+
+```python
+import asyncio
+from langchain_core.runnables import RunnableLambda
+
+
+async def main() -> None:
+    normalizer = RunnableLambda(str.strip, name="trim_text")
+
+    # 每执行到一个事件，就读取并打印该事件。
+    async for event in normalizer.astream_events(" hello ", version="v2"):
+        print(event["event"], event["name"])
+
+
+asyncio.run(main())
+```
+
+示例输出：
+
+```text
+on_chain_start trim_text
+on_chain_stream trim_text
+on_chain_end trim_text
+```
+
+这三行表示 `trim_text` 先开始运行，再产生输出，最后结束。这里打印的是**执行过程**，所以没有直接显示处理结果 `hello`；如果要查看事件携带的数据，可以读取 `event["data"]`。不同组件和执行方式产生的事件可能不同。
+
+- **`RunnableLambda`**
+  - **创建实例参数**
+    - `str.strip`：去除字符串首尾空格的函数。
+    - `name="trim_text"`：设置步骤名称，方便在事件中识别。
+  - **实例调用方法**
+    - `normalizer.astream_events(input, version="v2")`：执行 Runnable 并返回异步事件流；`input` 是本次输入，使用 `async for` 逐条读取。
+    - 每条事件是字典：`event` 表示事件类型，`name` 表示步骤名称，`data` 包含该事件关联的数据。
+
+如果只想得到去除空格后的结果，可以调用 `await normalizer.ainvoke(" hello ")`；它返回 `"hello"`，不会像上例一样逐条返回执行事件。分别调用 `ainvoke()` 和 `astream_events()` 会分别执行一次 Runnable。
+
+##### 阅读旧代码中的 `astream_log()`
+
+`astream_log()` 也用于观察执行过程，但它默认返回的是**状态变化记录**，例如某个结果字段被新增或替换，而不是直接返回普通文本。每次迭代得到一个日志补丁对象，其 `ops` 属性包含变化操作。
+
+`langchain-core 1.7.7` 已弃用 `astream_log()`；新代码可根据需要使用 `astream()` 读取输出，或使用 `astream_events()` 查看事件。事件和日志可能包含业务输入与输出，记录时应注意敏感信息。
+
+### 4. 使用 LCEL 组合 Runnable
+
+#### 4.1 顺序组合：`RunnableSequence` 与 `|`
+
+顺序组合让前一步的输出成为下一步的输入，通常用 `|` 创建 `RunnableSequence`。例如将翻译提示交给模型，再从模型消息中提取文本：
 
 ```python
 from langchain_core.output_parsers import StrOutputParser
@@ -3777,131 +4046,28 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
 prompt = ChatPromptTemplate.from_template("请将以下内容翻译成中文：{text}")
-model = ChatOpenAI(model="gpt-4o-mini")
+model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 parser = StrOutputParser()
-
 chain = prompt | model | parser
+
 result = chain.invoke({"text": "Apple"})
-
-print(result)  # 可能输出：苹果
+print(result)  # 例如：苹果；实际回复可能不同
 ```
 
-`prompt` 接收输入字典并生成提示，`model` 返回 `AIMessage`，`parser` 将消息转换为字符串：
+- **`ChatPromptTemplate`**
+  - **实例调用方法**：`ChatPromptTemplate.from_template(template)` 根据包含变量 `{text}` 的模板创建提示模板；链调用时接收包含 `text` 的字典。
+- **`ChatOpenAI`**
+  - **创建实例参数**：`model` 选择模型，`temperature` 设置生成随机性；模型接收格式化提示并生成聊天消息。
+- **`StrOutputParser`**
+  - **创建实例参数**：本例不需要参数；解析器从模型输出中提取字符串。
+- **`RunnableSequence`（`chain`）**
+  - **实例调用方法**：`chain.invoke({"text": "Apple"})` 依次运行三个组件，返回最终字符串；可像其他 Runnable 一样使用适用的异步、批量或流式方法。
 
-```text
-{"text": "Apple"}
-   ↓
-prompt：生成翻译提示
-   ↓
-model：生成 AIMessage
-   ↓
-parser：提取文本
-   ↓
-"苹果"
-```
+上述示例需要模型服务。单独调用组件与调用链会分别发起模型请求，生成结果不一定相同。Chain 是组织步骤的概念，不是所有 Chain 都必须由 LCEL 创建。
 
-各组件也可以分别调用；分步调用与链式调用的处理顺序相同。分别运行时会各自请求模型，回答不一定完全相同。
+#### 4.2 并行组合：`RunnableParallel`
 
-### 2. Runnable 调用方法
-
-最常用的同步方法包括：
-
-- `invoke`：调用一次并返回完整结果。
-- `stream`：以数据块的形式流式返回结果。
-- `batch`：对一组输入执行调用。
-
-下面用同一类输入比较三种常见用法：
-
-| 用法 | 输入和处理方式 | 示例结果 |
-| --- | --- | --- |
-| `invoke` | 一个输入经过一个 Runnable 或一条链 | 对 `"hello"` 调用一次，得到 `"HELLO"` |
-| `batch` | 多个输入分别经过同一个 Runnable 或同一条链 | 对 `["hello", "hi"]` 分别处理，得到 `["HELLO", "HI"]` |
-| `RunnableParallel` | 同一个输入分别传给多个分支 | 对 `"hello"` 同时计算大写和长度，得到 `{"upper": "HELLO", "length": 5}` |
-
-并行组合的代码见第 3 节。异步调用适合网络请求等 I/O 等待，有助于并发处理，但不会自动加快单次请求。
-
-对应的异步方法包括：
-
-- `ainvoke`：异步调用一次并返回完整结果。
-- `astream`：异步流式返回结果。
-- `abatch`：异步处理一组输入。
-
-不同组件的输入和输出类型不同：
-
-| 组件       | 输入类型                         | 输出类型      |
-| ---------- | -------------------------------- | ------------- |
-| 提示模板   | 字典                             | `PromptValue` |
-| 聊天模型   | 字符串、消息列表或 `PromptValue` | 聊天消息      |
-| LLM        | 字符串、消息列表或 `PromptValue` | 字符串        |
-| 输出解析器 | LLM 或聊天模型的输出             | 由解析器决定  |
-| 检索器     | 字符串                           | 文档列表      |
-| 工具       | 字符串或字典                     | 由工具决定    |
-
-所有 `Runnable` 都提供输入输出模式：
-
-- `input_schema`：表示组件输入结构的 Pydantic 模型。
-- `output_schema`：表示组件输出结构的 Pydantic 模型。
-
-#### `invoke` 与 `stream` 的区别
-
-对于聊天模型，`invoke` 和 `stream` 的输入可以是字符串、消息列表或 `PromptValue`。二者的主要区别是返回时机和返回类型。
-
-| 方法 | 返回形式 | 适用场景 |
-| --- | --- | --- |
-| `invoke` | 一个完整的 `AIMessage` | 普通问答、翻译、需要完整结果的调用 |
-| `stream` | 多个 `AIMessageChunk` | 聊天窗口、打字机效果、长文本生成 |
-
-##### `invoke`
-
-`invoke` 会等待模型生成完成，然后一次性返回完整的消息：
-
-```python
-response = model.invoke(messages)
-print(response.content)
-```
-
-##### `stream`
-
-`stream` 返回一个迭代器，需要通过 `for` 循环逐块读取：
-
-```python
-for chunk in model.stream(messages):
-   print(chunk.content, end="", flush=True)
-```
-
-每个 `chunk` 只是消息的一部分，直接打印迭代器不会显示完整文本。如果模型或底层接口不支持流式调用，`stream` 可能退化为调用 `invoke`，一次返回完整结果。
-
-#### 异步调用
-
-异步方法需要配合 `asyncio` 和 `await` 使用。以下片段假设在 `async def` 函数内，并且 `model` 和 `messages` 已准备好：
-
-```python
-response = await model.ainvoke(messages)
-print(response.content)
-```
-
-异步流式调用示例：
-
-```python
-async for chunk in model.astream(messages):
-   print(chunk.content, end="", flush=True)
-```
-
-#### 流式方法的层次
-
-`stream` 和 `astream` 用于获取链的最终输出；`astream_events` 和 `astream_log` 用于观察执行事件或中间步骤。
-
-### 3. LCEL 组合方式
-
-#### 顺序组合
-
-`RunnableSequence` 表示按顺序执行多个步骤，通常通过 `|` 创建。前一步的输出直接成为后一步的输入，连接时应确保类型和字段匹配。
-
-Chain 是把多个处理步骤组织起来的工作流，不是所有 Chain 都通过 LCEL 实现。前面的 `prompt | model | parser` 就是一条顺序链；使用 LangSmith 可以查看各步骤的输入、输出和耗时。
-
-#### 并行组合
-
-`RunnableParallel` 将同一份输入传给多个分支并发处理，最后按分支名称汇总为字典。与 `batch()` 对多份输入运行同一组件不同，它对一份输入运行多个分支。示例中的 `RunnableLambda` 用于把普通函数包装成 Runnable，详见下一节。
+`RunnableParallel` 将同一份输入交给多个分支，**完成后按分支名返回字典**。`batch()` 是多份输入交给同一个 Runnable；两者解决的问题不同。
 
 ```python
 from langchain_core.runnables import RunnableLambda, RunnableParallel
@@ -3910,88 +4076,105 @@ parallel = RunnableParallel(
     normalized=RunnableLambda(lambda text: text.strip()),
     length=RunnableLambda(lambda text: len(text)),
 )
-
 print(parallel.invoke(" hello "))
 # {'normalized': 'hello', 'length': 7}
 ```
 
-两个分支都收到原始字符串，因此 `length` 是 7，而不是清洗后的 5。在 LCEL 管道中，字典形式的分支映射也会被转换为 RunnableParallel：
+- **`RunnableParallel`**
+  - **创建实例参数**：`normalized`、`length` 是分支名，对应的 Runnable 都接收原始输入。
+  - **实例调用方法**：`parallel.invoke(" hello ")` 返回以分支名为键的结果字典；原始字符串包含首尾空格，因此长度为 7。
+
+在 LCEL 链中，字典形式的分支映射也会转换为并行组合；裸字典本身不能直接调用 `.invoke()`：
 
 ```python
-chain = RunnableLambda(lambda text: text.strip()) | {
-    "upper": RunnableLambda(lambda text: text.upper()),
-    "length": RunnableLambda(lambda text: len(text)),
+from langchain_core.runnables import RunnableLambda
+
+chain = RunnableLambda(str.strip) | {
+    "upper": RunnableLambda(str.upper),
+    "length": RunnableLambda(len),
 }
-
-print(chain.invoke(" hello "))
-# {'upper': 'HELLO', 'length': 5}
+print(chain.invoke(" hello "))  # {'upper': 'HELLO', 'length': 5}
 ```
 
-裸字典本身不是 Runnable，不能脱离组合语境直接调用 `.invoke()`。并发也不等于 CPU 密集型计算一定更快。
+先去除空格，再将 `hello` 分给两个分支，因此长度是 5。并发不保证纯 Python CPU 密集计算更快；相关基础见[进程和线程](#进程和线程)。
 
-### 4. 自定义 Runnable
+#### 4.3 保留和扩展数据：`RunnablePassthrough`
 
-自定义处理逻辑可以通过 `RunnableLambda` 包装普通函数，也可以通过继承 `Runnable` 创建类。前者适合简单的数据转换；后者适合需要保存配置或定制调用行为的场景。
-
-#### 使用 RunnableLambda 包装函数
-
-`RunnableLambda` 将 Python 可调用对象（如普通函数或 `lambda`）包装成 Runnable，使其可以单独调用，也可以接入 LCEL 链。它适合字段提取、格式转换和轻量清洗，不必为简单逻辑编写 Runnable 子类。
-
-常用构造形式为 `RunnableLambda(func, afunc=None, name=None)`：
-
-| 参数 | 作用 |
-| --- | --- |
-| `func` | 必填，接收输入并返回结果的同步或异步可调用对象。 |
-| `afunc` | 可选，提供单独的异步实现，供异步调用使用。 |
-| `name` | 可选，设置 Runnable 名称，便于识别和追踪。 |
-
-包装后可使用 `invoke(input)` 调用一次、`batch(inputs)` 处理多份输入，或使用 `ainvoke(input)` 异步调用。函数接收的输入和返回值由自身逻辑决定，组合时应与相邻组件匹配。若函数返回另一个 Runnable，执行时会继续调用或流式运行该 Runnable。
-
-**方式一：包装普通函数。** 使用 `def` 定义有名称的函数，适合需要多步处理或复用的逻辑：
+`RunnablePassthrough()` 原样传递输入，适合并行分支中保留原始值；`RunnablePassthrough.assign()` 接收字典输入，在保留原字段的同时增加或覆盖字段。
 
 ```python
-from langchain_core.runnables import RunnableLambda
+from langchain_core.runnables import RunnableLambda, RunnableParallel, RunnablePassthrough
 
-def normalize_text(text):
-    return text.strip().lower()
-
-normalizer = RunnableLambda(normalize_text)
-print(normalizer.invoke(" HELLO "))  # hello
-```
-
-**方式二：包装 `lambda`。** `lambda` 是用于编写单个表达式的匿名函数，适合简短、无需单独命名的逻辑：
-
-```python
-from langchain_core.runnables import RunnableLambda
-
-normalizer = RunnableLambda(lambda text: text.strip().lower())
-print(normalizer.invoke(" HELLO "))  # hello
-```
-
-两种方式都将输入字符串转换为去除首尾空白的小写字符串。Runnable 还可以用 `|` 组合：
-
-```python
-chain = normalizer | RunnableLambda(
-    lambda text: {"text": text, "length": len(text)}
+chain = RunnableParallel(
+    original=RunnablePassthrough(),
+    normalized=RunnableLambda(str.strip),
+) | RunnablePassthrough.assign(
+    length=lambda data: len(data["normalized"]),
 )
 
-print(chain.invoke(" HELLO "))
-# {'text': 'hello', 'length': 5}
+print(chain.invoke(" hello "))
+# {'original': ' hello ', 'normalized': 'hello', 'length': 5}
 ```
 
-这里先清洗文本，再生成包含文本和长度的字典。`RunnableLambda` 主要适合不需要逐块处理输入和输出的逻辑；它可能等待上游输出收集完成后再执行。如果需要逐块处理输入并产出输出，可参考 [RunnableGenerator API](https://reference.langchain.com/python/langchain-core/runnables/base/RunnableGenerator)。
+- **`RunnablePassthrough`**
+  - **创建实例参数**：本例的 `RunnablePassthrough()` 不需要参数，作为 `original` 分支保留输入。
+  - **实例调用方法**：`RunnablePassthrough.assign(length=...)` 创建字段扩展步骤；函数接收进入该步骤的字典，返回的新值写入 `length`，整个步骤输出合并后的字典。
+- **`RunnableParallel`**
+  - **实例调用方法**：经 `chain.invoke(" hello ")` 调用时，两个分支分别生成 `original` 和 `normalized`，再由 `assign` 添加 `length`。
 
-以上参数和行为参考 [RunnableLambda 官方 API](https://reference.langchain.com/python/langchain-core/runnables/base/RunnableLambda)（`langchain-core 1.8.4`）。
+同一次 `assign()` 内的计算读取进入该步骤的字典，不应依赖同一次新增的其他字段；存在先后依赖时应串联多个 `assign()`。同名字段会被新值覆盖。
 
-#### 继承 Runnable 创建类
+#### 4.4 条件路由：`RunnableBranch`
 
-需要保存配置或定制调用行为时，可以继承 `Runnable[Input, Output]` 并实现 `invoke()`。泛型表示预期的输入和输出类型；例如 `Runnable[str, str]` 表示输入和输出都是字符串。
+输入需要按不同规则处理时，`RunnableBranch` 按声明顺序检查条件，只执行第一个满足条件的分支；全部不满足时使用默认分支。
 
-以下示例保存前缀，并在调用时将其添加到输入前：
+```python
+from langchain_core.runnables import RunnableBranch, RunnableLambda
+
+router = RunnableBranch(
+    (lambda data: data["kind"] == "upper", RunnableLambda(lambda data: data["text"].upper())),
+    RunnableLambda(lambda data: data["text"]),
+)
+print(router.invoke({"kind": "upper", "text": "hello"}))  # HELLO
+print(router.invoke({"kind": "other", "text": "hello"}))  # hello
+```
+
+- **`RunnableBranch`**
+  - **创建实例参数**：前面的二元组是“条件、处理分支”；最后一个参数是没有条件匹配时的默认分支。
+  - **实例调用方法**：`router.invoke(input)` 接收包含 `kind`、`text` 的字典，返回被选中分支的字符串结果。
+
+这里通过明确的字段规则路由，并没有自动识别用户意图；若需要模型分类，应先生成分类结果再路由。复杂的有状态流程可参考后面的 LangGraph 章节。
+
+### 5. 自定义 Runnable
+
+#### 5.1 用 `RunnableLambda` 包装函数
+
+当自定义逻辑是字段提取、格式转换等函数时，`RunnableLambda` 可将它接入链，不必专门创建类。
+
+```python
+from langchain_core.runnables import RunnableLambda
+
+
+def normalize_text(text: str) -> str:
+    return text.strip().lower()
+
+
+normalizer = RunnableLambda(normalize_text, name="normalize_text")
+print(normalizer.invoke(" HELLO "))  # hello
+```
+
+- **`RunnableLambda`**
+  - **创建实例参数**：`func` 是处理输入的可调用对象；可使用有名称的函数或 `lambda`。可选 `afunc` 提供单独的异步实现，`name` 设置运行名称。
+  - **实例调用方法**：`normalizer.invoke(input)` 将字符串交给函数，返回处理后的字符串；也可根据需要使用第 3 节介绍的其他调用方法。
+
+同步函数的默认异步调用可能在线程中执行；提供 `afunc` 时可以使用自己的异步实现。`RunnableLambda` 适合不需要逐块转换数据的逻辑，可能等待上游数据收集后再运行；需要逐块处理时可了解 `RunnableGenerator`。如果函数返回另一个 Runnable，框架会继续调用返回的 Runnable。
+
+#### 5.2 继承 `Runnable` 创建类
+
+需要保存实例配置或定制调用行为时，可以继承 `Runnable[输入类型, 输出类型]` 并实现 `invoke()`。下面保存一个前缀，再将它添加到每次输入之前：
 
 ```python
 from typing import Any
-
 from langchain_core.runnables import Runnable, RunnableConfig
 
 
@@ -4006,99 +4189,79 @@ class PrefixRunnable(Runnable[str, str]):
         **kwargs: Any,
     ) -> str:
         return f"{self.prefix}{input}"
+
+
+prefixer = PrefixRunnable("请翻译为英文：")
+print(prefixer.invoke("苹果"))  # 请翻译为英文：苹果
 ```
 
-`prefix` 是固定前缀，`input` 是本次输入，`config` 用于接收运行配置。
+- **`PrefixRunnable`**
+  - **创建实例参数**：`prefix` 是每次调用都使用的字符串前缀。
+  - **实例调用方法**：`prefixer.invoke(input, config=None)` 接收字符串并返回拼接后的字符串；`config` 用于接收运行配置，本例没有使用它。
+  - **实例属性**：`prefixer.prefix` 保存前缀。
 
-调用示例：
+实例也可接入第 4 节介绍的 LCEL 链，例如 `prefixer | model | parser`。只实现 `invoke()` 时，可继承框架的默认批量和异步行为；默认 `stream()` 将完整结果作为一块返回。需要原生异步、服务端批量或逐块输出时，应按具体接口实现对应方法。
 
-```python
-runnable = PrefixRunnable("请翻译为英文：")
-result = runnable.invoke("苹果")
+### 6. 运行配置与错误处理
 
-print(result)
-```
+#### 6.1 运行配置：`config` 与 `with_config`
 
-输出为 `请翻译为英文：苹果`。
-
-#### 接入 LCEL 链
-
-Runnable 可以通过 `|` 组成执行链，前一个节点的输出会传给后一个节点：
-
-```python
-chain = PrefixRunnable("请翻译为英文：") | model | StrOutputParser()
-
-print(chain.invoke("苹果"))
-```
-
-`PrefixRunnable` 生成提示文本，模型处理后由 `StrOutputParser` 提取字符串。
-
-#### 异步、批处理与流式扩展
-
-只实现 `invoke()` 时，框架也提供 `batch()`、`ainvoke()` 和默认 `stream()`。默认 `stream()` 调用 `invoke()` 并一次返回结果；要逐块输出，需要提供流式实现。底层支持原生异步或批量接口时，也可以按需重写对应方法。
-
-### 5. 数据透传与字段扩展
-
-`RunnablePassthrough()` 原样传递输入，常用于在并行分支中保留原始问题；`RunnablePassthrough.assign()` 接收字典输入，保留原字段并合并新计算出的字段。
-
-```python
-from langchain_core.runnables import (
-    RunnableLambda,
-    RunnableParallel,
-    RunnablePassthrough,
-)
-
-chain = RunnableParallel(
-    original=RunnablePassthrough(),
-    normalized=RunnableLambda(lambda text: text.strip()),
-) | RunnablePassthrough.assign(
-    length=lambda data: len(data["normalized"]),
-)
-
-print(chain.invoke(" hello "))
-# {'original': ' hello ', 'normalized': 'hello', 'length': 5}
-```
-
-`assign()` 中的计算读取进入该节点的字典；同一次 assign 内的多个字段不能依赖彼此的新计算结果。有先后依赖时，应串联多个 assign 节点。同名字段会被新结果覆盖。
-
-### 6. 条件路由
-
-`RunnableBranch` 按声明顺序判断条件，只执行第一个满足条件的分支；全部不满足时执行最后指定的默认分支。
-
-```python
-from langchain_core.runnables import RunnableBranch, RunnableLambda
-
-router = RunnableBranch(
-    (
-        lambda data: data["kind"] == "upper",
-        RunnableLambda(lambda data: data["text"].upper()),
-    ),
-    RunnableLambda(lambda data: data["text"]),
-)
-
-print(router.invoke({"kind": "upper", "text": "hello"}))
-# HELLO
-print(router.invoke({"kind": "other", "text": "hello"}))
-# hello
-```
-
-条件路由不是自动的模型意图识别：上例由明确的字段规则决定分支。需要模型分类时，应先生成分类结果，再将该结果传入路由。更复杂的有状态工作流可参考 [LangGraph 工作流与 Agent](https://docs.langchain.com/oss/python/langgraph/workflows-agents)。
-
-### 7. 运行配置、重试与降级
-
-这些能力属于 Runnable 通用能力，对单个组件和组合后的链都适用。
-
-| 能力 | API | 作用与边界 |
-| --- | --- | --- |
-| 运行配置 | `invoke(input, config=...)`、`with_config()` | 设置运行名称、标签、元数据、回调等，不等于模型业务参数 |
-| 失败重试 | `with_retry()` | 指定异常发生时重新执行，适合暂时性故障 |
-| 备用方案 | `with_fallbacks()` | 原组件抛出指定异常时，按顺序尝试备用组件 |
+运行配置用于标记、追踪和控制一次 Runnable 执行，例如设置名称、标签、元数据和并发量；它不同于创建模型时的 `temperature` 等模型参数。
 
 ```python
 from langchain_core.runnables import RunnableLambda
 
-def parse_number(text):
+normalizer = RunnableLambda(str.strip).with_config({
+    "run_name": "normalize_text",
+    "tags": ["learning"],
+    "metadata": {"source": "demo"},
+})
+print(normalizer.invoke(" hello ", config={"max_concurrency": 2}))  # hello
+```
+
+- **`RunnableLambda`**
+  - **创建实例参数**：`str.strip` 去除输入文本的首尾空格。
+  - **实例调用方法**
+    - `runnable.with_config(config)`：返回绑定了运行配置的新 Runnable；`run_name`、`tags` 和 `metadata` 供识别和追踪使用。
+    - `normalizer.invoke(input, config=...)`：为本次调用传入配置；`max_concurrency` 用于支持并发的操作，本例单次调用只有一项工作，因此不会体现限流效果。
+
+#### 6.2 失败重试：`with_retry`
+
+外部服务偶发超时等暂时性故障，可以考虑针对可能失败的最小步骤重试。下面用数字转换错误演示控制流程；真实业务中的非法输入通常应直接校验，而不是重试。
+
+```python
+from langchain_core.runnables import RunnableLambda
+
+
+def parse_number(text: str) -> int:
     return int(text)
+
+
+parser = RunnableLambda(parse_number).with_retry(
+    retry_if_exception_type=(ValueError,),
+    stop_after_attempt=2,
+    wait_exponential_jitter=False,
+)
+print(parser.invoke("42"))  # 42
+```
+
+- **`RunnableLambda`**
+  - **创建实例参数**：`parse_number` 将字符串转换为整数。
+  - **实例调用方法**：`with_retry(...)` 返回带重试行为的新 Runnable；`retry_if_exception_type` 指定触发重试的异常类型，`stop_after_attempt=2` 包含第一次尝试，`wait_exponential_jitter=False` 关闭指数退避抖动；`parser.invoke("42")` 返回整数 `42`。
+
+只对可恢复故障重试，并根据实际服务设置等待策略。发送消息、写入数据库等有副作用的操作需要考虑幂等性，避免重试造成重复执行。
+
+#### 6.3 备用方案：`with_fallbacks`
+
+主 Runnable 多次尝试后仍失败时，可以按顺序尝试备用 Runnable。备用方案应接受相同输入，输出也必须能被后续步骤处理。
+
+```python
+from langchain_core.runnables import RunnableLambda
+
+
+def parse_number(text: str) -> int:
+    return int(text)
+
 
 primary = RunnableLambda(parse_number).with_retry(
     retry_if_exception_type=(ValueError,),
@@ -4109,20 +4272,23 @@ safe_parser = primary.with_fallbacks(
     [RunnableLambda(lambda text: None)],
     exceptions_to_handle=(ValueError,),
 )
-
-print(safe_parser.invoke("42", config={
-    "run_name": "parse_number",
-    "tags": ["learning"],
-    "metadata": {"source": "demo"},
-}))
-# 42
-print(safe_parser.invoke("invalid"))
-# None
+print(safe_parser.invoke("42"))       # 42
+print(safe_parser.invoke("invalid"))  # None
 ```
 
-这里使用转换错误演示重试后降级的顺序；真实业务中，非法输入通常应直接校验失败，而不是重试。`stop_after_attempt=2` 包含首次尝试。优先给可能失败的最小节点添加重试，避免整个链重复执行；发邮件、写数据库等有副作用的操作需要考虑幂等性。降级组件应接受相同输入，并返回下游能处理的结果类型。
+- **`RunnableLambda`**
+  - **创建实例参数**：主函数转换整数；备用函数接收相同输入并返回 `None`。
+  - **实例调用方法**：`primary.with_fallbacks(fallbacks, exceptions_to_handle=...)` 返回带备用方案的新 Runnable；只有主方案抛出指定异常时才尝试列表中的备用方案。`safe_parser.invoke(input)` 返回主方案或备用方案的结果。
 
-参考：[Runnable API](https://reference.langchain.com/python/langchain-core/runnables/base/Runnable)、[Runnable.stream 默认实现](https://reference.langchain.com/python/langchain-core/runnables/base/Runnable/stream)、[RunnableLambda API](https://reference.langchain.com/python/langchain-core/runnables/base/RunnableLambda)。本节包含不依赖模型的转换示例，也包含需要模型服务的调用示例。
+这个例子中，主方案先按第 6.2 节的设置重试，仍失败时才执行备用方案；调用方必须能处理整数和 `None`。实际业务通常应明确区分可降级的服务故障与无效输入，不要用备用值掩盖所有错误。
+
+### 参考资料
+
+- [Runnable API](https://reference.langchain.com/python/langchain-core/runnables/base/Runnable)：调用、配置与默认行为。
+- [RunnableLambda API](https://reference.langchain.com/python/langchain-core/runnables/base/RunnableLambda)：函数包装与异步实现。
+- [RunnableGenerator API](https://reference.langchain.com/python/langchain-core/runnables/base/RunnableGenerator)：逐块处理输入输出。
+
+本节 API 行为结合项目安装的 `langchain-core 1.7.7` 实现核对；不同版本或具体组件可能覆盖默认行为。
 
 ## 对话历史 API
 
