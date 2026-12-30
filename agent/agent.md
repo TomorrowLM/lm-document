@@ -19,6 +19,8 @@
 
 # python
 
+本节 Python 示例以 CPython 3.11 为基准；涉及 API 的版本限制或行为差异时会单独说明。
+
 ## 内置函数与常用 API
 
 ### print
@@ -1729,7 +1731,7 @@ source.onmessage = (event) => console.log(event.data);
 
 ### 参考资料
 
-本节 asyncio 示例按 Python 3.11 编写；SSE 示例使用 FastAPI 和 `sse-starlette`。
+SSE 示例使用 FastAPI 和 `sse-starlette`。
 
 - [Python 3.11：协程和任务](https://docs.python.org/3.11/library/asyncio-task.html)
 - [Python 3.11：开发 asyncio 应用](https://docs.python.org/3.11/library/asyncio-dev.html)
@@ -1744,9 +1746,22 @@ source.onmessage = (event) => console.log(event.data);
 
 ### 并发基础
 
+先看下面的执行方式对比图，了解单线程、线程、进程和多机器怎样推进任务；后文再分别解释任务类型、进程与线程的关系，以及 GIL 对线程的影响。
+
+![单线程、线程、进程与多机器并行方式对比](img/python/concurrency-execution-modes.svg)
+
+图中的线程方式表示一个线程等待 I/O 时，另一个线程可以运行；在 CPython 中，多个纯 Python CPU 任务不会因此获得多核并行，相关原因见后文 GIL 说明。
+
 #### CPU 工作与 I/O 等待
 
-**CPU 密集工作**主要花时间执行计算；**I/O 密集工作**主要花时间等待网络、文件或数据库等外部操作。线程、进程和协程处理这些工作的方式不同，先判断任务在计算还是等待，有助于选择合适的并发方法。
+CPU 密集型和 I/O 密集型描述的是任务主要把时间花在哪里：前者花在计算，后者花在等待输入或输出完成。
+
+| 类型 | 判断依据 | 常见例子 |
+|---|---|---|
+| **CPU 密集型** | 主要耗时在计算和数据处理上，运行时通常持续使用 CPU。 | 压缩与解压缩、加密与解密、大量正则表达式匹配 |
+| **I/O 密集型** | 主要耗时在等待网络、文件或数据库等输入输出操作；等待期间通常较少需要 CPU 计算。 | 等待网络响应、读写文件、查询数据库 |
+
+一个任务可能同时包含计算和 I/O，应根据主要耗时环节判断类型。线程、进程和协程处理这些工作的方式不同，先分清任务主要在计算还是等待，有助于选择合适的并发方法。
 
 #### 并发与并行：多个任务怎样推进
 
@@ -1777,17 +1792,11 @@ source.onmessage = (event) => console.log(event.data);
 
 #### GIL 对线程有什么影响
 
-GIL（全局解释器锁）是 CPython 解释器内部的一把锁。本节以常规 CPython 3.11 为例：任一时刻只有一个线程执行 Python 字节码。这样简化了解释器对对象的管理，但也限制了多个线程并行执行纯 Python 计算的能力。
+GIL（全局解释器锁）是 CPython 解释器内部的一把锁。在常规 CPython 中，任一时刻只有一个线程执行 Python 字节码。这样简化了解释器对对象的管理，但也限制了多个线程并行执行纯 Python 计算的能力。
 
-这不代表线程对所有工作都没用：线程等待网络或文件 I/O 时，CPython 会释放 GIL，其他线程可以继续运行；所以线程池常用于并发处理同步 I/O。若希望纯 Python CPU 密集任务利用多个核心并行执行，通常考虑多进程；后文的选择表会总结这种区别。
+这不代表线程对所有工作都没用：线程等待网络或文件 I/O 时，解释器会释放 GIL，其他线程可以继续运行；所以线程池常用于并发处理同步 I/O。若希望纯 Python CPU 密集任务利用多个核心并行执行，通常考虑多进程；后文的选择表会总结这种区别。
 
 GIL **不能代替应用层的同步**。它不保证像 `counter += 1` 这样的多步操作不会与其他线程交错；多个线程共享可变数据时，仍要用 `threading.Lock` 等机制保护读写。详见 [Python 3.11 Glossary：GIL](https://docs.python.org/3.11/glossary.html)。
-
-下图用时间向下的方式对比单线程、`threading`、`multiprocessing` 和多机器执行：
-
-![单线程、线程、进程与多机器并行方式对比](img/python/concurrency-execution-modes.svg)
-
-图中的线程方式表示一个线程等待 I/O 时，另一个线程可以运行；常规 CPython 3.11 下，多个纯 Python CPU 任务不会因此获得多核并行。
 
 ### 多线程：`threading`
 
@@ -1856,7 +1865,7 @@ print(results)
     - `thread_name_prefix`：可选线程名前缀，方便查看日志。
   - **实例调用方法**
     - `executor.submit(fn, *args, **kwargs)`：安排 `fn(*args, **kwargs)` 在线程池运行，立即返回一个 `Future`，不等待该函数完成。
-    - `executor.map(fn, iterable)`：对输入中的每一项安排一次 `fn` 调用，返回按输入顺序取结果的迭代器；取到某个结果时，如果任务抛出异常，该异常会在迭代处抛出。Python 3.11 中输入会被立即收集，输入非常大时应控制提交量。
+    - `executor.map(fn, iterable)`：对输入中的每一项安排一次 `fn` 调用，返回按输入顺序取结果的迭代器；取到某个结果时，如果任务抛出异常，该异常会在迭代处抛出。输入会被立即收集，输入非常大时应控制提交量。
     - `with ThreadPoolExecutor(...) as executor:`：离开代码块时关闭线程池并等待已提交的工作结束。
 - **`Future`**（由 `submit()` 返回）
   - **实例调用方法**
@@ -2190,7 +2199,7 @@ asyncio.run(main())
   - **实例调用方法**
     - `async with lock:`：等待获取异步锁，离开代码块时释放；适合保护同一事件循环中的共享状态。
     - `await lock.acquire()` 和 `lock.release()`：手动管理获取和释放时使用；通常优先用 `async with`。
-    - `asyncio.Lock` 不是线程安全的；不要用它协调不同操作系统线程。Python 3.11 中它也没有 `timeout` 参数，需要超时控制时可用 `asyncio.wait_for()` 包住等待操作。
+    - `asyncio.Lock` 不是线程安全的；不要用它协调不同操作系统线程。它没有 `timeout` 参数，需要超时控制时可用 `asyncio.wait_for()` 包住等待操作。
 
 ### 启动外部程序：`subprocess`
 
@@ -2297,7 +2306,7 @@ def get_service():
 
 ### 参考资料
 
-本节示例按 Python 3.11 编写；线程、进程、子进程、线程池、进程池和队列的行为以对应官方文档为准。
+线程、进程、子进程、线程池、进程池和队列的行为以对应官方文档为准。
 
 - [Python 3.11：threading](https://docs.python.org/3.11/library/threading.html)
 - [Python 3.11：multiprocessing](https://docs.python.org/release/3.11.11/library/multiprocessing.html)
