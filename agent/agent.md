@@ -4149,25 +4149,56 @@ print(router.invoke({"kind": "other", "text": "hello"}))  # hello
 
 #### 5.1 用 `RunnableLambda` 包装函数
 
-当自定义逻辑是字段提取、格式转换等函数时，`RunnableLambda` 可将它接入链，不必专门创建类。
+当自定义逻辑是字段提取、格式转换等函数时，`RunnableLambda` 可将它接入链，不必专门创建类。如果同步调用和异步调用需要各自的实现，可以分别提供两个函数。
 
 ```python
+import asyncio
 from langchain_core.runnables import RunnableLambda
 
 
 def normalize_text(text: str) -> str:
+    print("执行同步函数")
     return text.strip().lower()
 
 
-normalizer = RunnableLambda(normalize_text, name="normalize_text")
-print(normalizer.invoke(" HELLO "))  # hello
+async def anormalize_text(text: str) -> str:
+    print("执行异步函数")
+    return text.strip().lower()
+
+
+# 分别提供同步函数和异步函数；这里只传入函数，不立即执行。
+normalizer = RunnableLambda(normalize_text, afunc=anormalize_text, name="normalize_text")
+print(normalizer.invoke(" HELLO "))
+
+
+async def main() -> None:
+    print(await normalizer.ainvoke(" WORLD "))
+
+
+asyncio.run(main())
+```
+
+输出：
+
+```text
+执行同步函数
+hello
+执行异步函数
+world
 ```
 
 - **`RunnableLambda`**
-  - **创建实例参数**：`func` 是处理输入的可调用对象；可使用有名称的函数或 `lambda`。可选 `afunc` 提供单独的异步实现，`name` 设置运行名称。
-  - **实例调用方法**：`normalizer.invoke(input)` 将字符串交给函数，返回处理后的字符串；也可根据需要使用第 3 节介绍的其他调用方法。
+  - **创建实例参数**
+    - `normalize_text`：传给 `func` 的同步函数，用于同步调用；也可以使用其他可调用对象，例如 `lambda`。
+    - `afunc=anormalize_text`：可选的异步函数，用于异步调用。`afunc` 是参数名，`anormalize_text` 是示例中定义的函数名。
+    - `name`：可选的运行名称，便于识别步骤。
+  - **实例调用方法**
+    - `normalizer.invoke(input)`：把字符串交给同步函数 `normalize_text`，返回处理后的字符串。
+    - `await normalizer.ainvoke(input)`：把字符串交给异步函数 `anormalize_text`，等待并返回处理后的字符串；在协程中使用 `await`。
 
-同步函数的默认异步调用可能在线程中执行；提供 `afunc` 时可以使用自己的异步实现。`RunnableLambda` 适合不需要逐块转换数据的逻辑，可能等待上游数据收集后再运行；需要逐块处理时可了解 `RunnableGenerator`。如果函数返回另一个 Runnable，框架会继续调用返回的 Runnable。
+`afunc=anormalize_text` 传入的是函数本身；没有括号，因此创建 Runnable 时不会立即执行它。上例的异步函数仅用于展示调用方式；实际工作中，它可以 `await` 异步客户端等操作。
+
+如果只提供同步函数，默认异步调用会将同步实现交给线程执行；提供 `afunc` 后，异步调用使用该异步实现。`RunnableLambda` 适合不需要逐块转换数据的逻辑，可能等待上游数据收集后再运行；需要逐块处理时可了解 `RunnableGenerator`。如果函数返回另一个 Runnable，框架会继续调用返回的 Runnable。
 
 #### 5.2 继承 `Runnable` 创建类
 
